@@ -42,6 +42,7 @@ func New(st *store.Store) *API {
 	a.routes()
 	go a.trafficLoop()
 	go a.certExpiryLoop()
+	go a.acmeRenewLoop()
 	return a
 }
 
@@ -55,7 +56,11 @@ func (a *API) trafficLoop() {
 				continue
 			}
 			for name, v := range r.Traffic {
-				_ = a.st.AddInboundTraffic(id, name, v["up"], v["down"])
+				if strings.HasPrefix(name, "user:") {
+					_ = a.st.AddUserTraffic(strings.TrimPrefix(name, "user:"), v["up"], v["down"])
+				} else {
+					_ = a.st.AddInboundTraffic(id, name, v["up"], v["down"])
+				}
 			}
 		}
 	}
@@ -117,6 +122,12 @@ func (a *API) routes() {
 	m.HandleFunc("DELETE /api/inbounds/{id}", a.auth(a.hDeleteInbound))
 	m.HandleFunc("POST /api/inbounds/{id}/deploy", a.auth(a.hDeployInbound))
 
+	m.HandleFunc("GET /api/users", a.auth(a.hListUsers))
+	m.HandleFunc("POST /api/users", a.auth(a.hCreateUser))
+	m.HandleFunc("PUT /api/users/{id}", a.auth(a.hUpdateUser))
+	m.HandleFunc("DELETE /api/users/{id}", a.auth(a.hDeleteUser))
+	m.HandleFunc("POST /api/users/{id}/deploy", a.auth(a.hDeployUser))
+
 	m.HandleFunc("GET /api/settings", a.auth(a.hGetSettings))
 	m.HandleFunc("POST /api/settings", a.auth(a.hSetSettings))
 	m.HandleFunc("POST /api/settings/test-notify", a.auth(a.hTestNotify))
@@ -132,6 +143,7 @@ func (a *API) routes() {
 	m.HandleFunc("PUT /api/subscriptions/{id}", a.auth(a.hUpdateSub))
 	m.HandleFunc("DELETE /api/subscriptions/{id}", a.auth(a.hDeleteSub))
 
+	m.HandleFunc("GET /sub/u/{uuid}", a.hUserSub)
 	m.HandleFunc("GET /sub/{token}", a.hSub)
 
 	m.HandleFunc("GET /agent/ws", a.hAgentWS)
@@ -295,9 +307,16 @@ func (a *API) serverConfig(serverID int64) (map[string]any, error) {
 	}
 	var specs []xray.InboundSpec
 	for _, in := range list {
-		if in.Enabled {
-			specs = append(specs, buildSpec(in))
+		if !in.Enabled {
+			continue
 		}
+		sp := buildSpec(in)
+		if users, err := a.st.InboundUsers(in.ID); err == nil {
+			for _, u := range users {
+				sp.Clients = append(sp.Clients, xray.Client{UUID: u.UUID, Password: u.Password, Email: "u-" + u.Name + "@mmpanel"})
+			}
+		}
+		specs = append(specs, sp)
 	}
 	return xray.BuildConfig(specs), nil
 }
@@ -346,8 +365,13 @@ func (a *API) hPollServerTraffic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for name, v := range r2.Traffic {
-		_ = a.st.AddInboundTraffic(id, name, v["up"], v["down"])
+		if strings.HasPrefix(name, "user:") {
+			_ = a.st.AddUserTraffic(strings.TrimPrefix(name, "user:"), v["up"], v["down"])
+		} else {
+			_ = a.st.AddInboundTraffic(id, name, v["up"], v["down"])
+		}
 	}
+	a.enforceUsers()
 	writeJSON(w, map[string]any{"ok": r2.OK, "traffic": r2.Traffic, "msg": r2.Msg})
 }
 
@@ -657,40 +681,52 @@ func (a *API) hSub(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "subscription not found", http.StatusNotFound)
 		return
 	}
+	if sb.ExpireAt > 0 && time.Now().Unix() > sb.ExpireAt {
+		http.Error(w, "subscription expired", 403)
+		return
+	}
 	entries, used, err := a.subEntries(sb)
+	if sb.TrafficLimit > 0 && used >= sb.TrafficLimit {
+		http.Error(w, "quota exceeded", 403)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	format := strings.ToLower(r.URL.Query().Get("format"))
-	if format == "" {
-		ua := strings.ToLower(r.Header.Get("User-Agent"))
-		switch {
-		case strings.Contains(ua, "sing-box"):
-			format = "singbox"
-		case strings.Contains(ua, "clash"), strings.Contains(ua, "mihomo"), strings.Contains(ua, "meta"):
-			format = "clash"
-		default:
-			format = "v2ray"
-		}
+	writeSub(w, r, entries, sb.Name, used, sb.TrafficLimit, sb.ExpireAt)
+}
+
+func sniffFormat(r *http.Request) string {
+	if f := strings.ToLower(r.URL.Query().Get("format")); f != "" {
+		return f
 	}
-	switch format {
-	case "clash", "mihomo", "yaml":
-		w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
-		_, _ = w.Write(sub.Clash(entries, sb.Name))
-	case "singbox", "sing-box":
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = w.Write(sub.SingBox(entries, sb.Name))
+	ua := strings.ToLower(r.Header.Get("User-Agent"))
+	switch {
+	case strings.Contains(ua, "sing-box"):
+		return "singbox"
+	case strings.Contains(ua, "clash"), strings.Contains(ua, "mihomo"), strings.Contains(ua, "stash"), strings.Contains(ua, "meta"):
+		return "clash"
+	case strings.Contains(ua, "surge"):
+		return "surge"
+	case strings.Contains(ua, "loon"):
+		return "loon"
+	case strings.Contains(ua, "quantumult"):
+		return "quantumultx"
 	default:
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write(sub.V2Ray(entries))
+		return "v2ray"
 	}
-	total := sb.TrafficLimit
+}
+
+func writeSub(w http.ResponseWriter, r *http.Request, entries []sub.Entry, name string, used, limit, expire int64) {
 	upd := ""
-	if sb.ExpireAt > 0 {
-		upd = fmt.Sprintf("; expire=%d", sb.ExpireAt)
+	if expire > 0 {
+		upd = fmt.Sprintf("; expire=%d", expire)
 	}
-	w.Header().Set("Subscription-Userinfo", fmt.Sprintf("upload=0; download=%d; total=%d%s", used, total, upd))
+	w.Header().Set("Subscription-Userinfo", fmt.Sprintf("upload=0; download=%d; total=%d%s", used, limit, upd))
+	body, ct := sub.Render(entries, name, sniffFormat(r))
+	w.Header().Set("Content-Type", ct)
+	_, _ = w.Write(body)
 }
 
 // ---------------- Agent ----------------

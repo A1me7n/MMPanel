@@ -6,7 +6,7 @@
 > 纯 Go 单二进制（主控和 Agent 同一个程序），SQLite 存储，前端内嵌。
 > 不依赖 Docker / Node / PostgreSQL。
 
-## 功能（v0.2 已实现）
+## 功能（v0.3 已实现）
 
 - **Master-Agent 架构**：Agent 通过 WebSocket 连回主控（自动重连），主控下发 Xray 配置、Agent 落盘 + 校验 + 重启
 - **服务器管理**：添加/删除/改地址、轮换 token、一键安装命令（curl 一条命令装 Agent）
@@ -21,6 +21,10 @@
 - **订阅配额/到期**：创建订阅时可填 流量上限(GB) 与 到期日
 - **Telegram 通知**：服务器上下线、证书 7 天内到期 → 发 TG 消息（设置页配置 bot token/chat id，可发测试消息）
 - **MCP 接口**：`POST /mcp` JSON-RPC 2.0，`Authorization: Bearer <mcp_token>`；9 个工具（overview/list_servers/list_inbounds/create_inbound/deploy_server/deploy_inbound/poll_traffic/list_certs/create_subscription）
+- **用户/套餐**：用户名 + 自动 UUID/密码，可设 流量上限/到期日/节点范围；该用户会作为额外 client 注入所选入站（email `u-<name>@mmpanel`），有自己的订阅 `/sub/u/<uuid>`；到期或超额自动停用 + 下发 + TG 通知
+- **订阅 6 种格式**：Clash/mihomo/stash、V2Ray(base64)、sing-box、Surge、Loon、QuantumultX；按 `?format=` 或 UA 自动识别（Surge/Loon/Quantumult/stash 都认）；Surge/Loon/QX 三种按公开语法生成，**还没用真实客户端验证过**
+- **订阅过期/超额拦截**：`/sub/<token>` 命中过期或超额返回 403
+- **ACME 自动续期**：每天检查 `source=acme` 证书，到期前 15 天内自动重签并下发到引用它的服务器（凭据存本地 sqlite `acme_meta` 表）
 
 ## 快速开始（主控）
 
@@ -67,7 +71,11 @@ curl -fsSL http://主控IP:12889/agent.sh | sudo bash -s -- --master http://主�
 | POST | `/api/inbounds/{id}/deploy` | 下发该入站所在服务器 |
 | GET/POST | `/api/subscriptions` | 列表 / 新建 |
 | PUT/DELETE | `/api/subscriptions/{id}` | 改 / 删 |
-| GET | `/sub/{token}` | 公开订阅（clash/v2ray/singbox） |
+| GET/POST | `/api/users` | 用户列表 / 新建（`name,traffic_limit,expire_at,inbound_ids`） |
+| PUT/DELETE | `/api/users/{id}` | 改 / 删用户 |
+| POST | `/api/users/{id}/deploy` | 下发该用户所属入站的服务器 |
+| GET | `/sub/{token}` | 公开订阅（clash/v2ray/singbox/surge/loon/qx） |
+| GET | `/sub/u/{uuid}` | 用户专属订阅 |
 | POST | `/api/password` | 改密码 `{old,new}` |
 | GET/POST | `/api/certs` | 证书列表 / 上传（`name,cert_pem,key_pem`） |
 | POST | `/api/certs/acme` | ACME 申请（`domain,email,provider,creds{}`） |
@@ -97,12 +105,24 @@ internal/web/index.html   单页前端（go:embed）
 - [x] 流量统计：xray stats API 采集 → 入站流量，订阅配额/到期（**超额自动断网还没做**）
 - [x] Telegram 通知（上下线 / 证书将过期）
 - [x] MCP 接口
+- [x] 用户 / 套餐 / 专属订阅 / 到期与超额自动停用
+- [x] 订阅格式扩展到 6 种
+- [x] ACME 自动续期
 - [ ] 用户/套餐体系（流量、周期、限速、节点范围）、Telegram 绑定 + Mini App
 - [ ] 更多协议：Hysteria2 / AnyTLS / Snell / Mieru / WireGuard / Miu
 - [ ] 模板系统（V2 ACL4SSR → V3 mihomo）、12+ 客户端格式
 - [ ] 节点测速、限速器、端口转发 / 反向隧道 / XHTTP
 - [ ] 通知补充：SMTP/webhook、WebDAV/S3 备份
 - [ ] 过期/超额自动停用订阅
+
+## HTTPS（当前是明文 HTTP）
+
+主控默认明文监听 `:12889`。套 Cloudflare Tunnel（本机的 cloudflared 是 token 托管模式、本地改不了 ingress）：
+
+1. 打开 CF 面板 → Networks → Tunnels → 选中本机的隧道 → Configure → Public hostnames
+2. Add a public hostname：`panel.404.wiki` → Service `HTTP` → `127.0.0.1:12889`
+
+保存即生效（DNS 记录会自动建）。这样登录 cookie 才走 HTTPS。也可以自己在 nginx 上做 443 反代。
 
 ## 注意事项
 

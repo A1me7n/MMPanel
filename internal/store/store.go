@@ -113,6 +113,30 @@ CREATE TABLE IF NOT EXISTS certs (
   not_after INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT UNIQUE NOT NULL,
+  uuid TEXT NOT NULL,
+  password TEXT NOT NULL,
+  traffic_limit INTEGER NOT NULL DEFAULT 0,
+  expire_at INTEGER NOT NULL DEFAULT 0,
+  used INTEGER NOT NULL DEFAULT 0,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  note TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS user_inbounds (
+  user_id INTEGER NOT NULL,
+  inbound_id INTEGER NOT NULL,
+  PRIMARY KEY (user_id, inbound_id)
+);
+CREATE TABLE IF NOT EXISTS acme_meta (
+  cert_name TEXT PRIMARY KEY,
+  domain TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  provider TEXT NOT NULL DEFAULT '',
+  creds TEXT NOT NULL DEFAULT '{}'
+);
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL DEFAULT ''
@@ -483,6 +507,153 @@ func (s *Store) AddInboundTraffic(serverID int64, name string, up, down int64) e
 	return err
 }
 
+// ---------- Users ----------
+
+type User struct {
+	ID           int64   `json:"id"`
+	Name         string  `json:"name"`
+	UUID         string  `json:"uuid"`
+	Password     string  `json:"password"`
+	TrafficLimit int64   `json:"traffic_limit"`
+	ExpireAt     int64   `json:"expire_at"`
+	Used         int64   `json:"used"`
+	Enabled      bool    `json:"enabled"`
+	Note         string  `json:"note"`
+	InboundIDs   []int64 `json:"inbound_ids"`
+	CreatedAt    int64   `json:"created_at"`
+}
+
+func (s *Store) ListUsers() ([]User, error) {
+	rows, err := s.db.Query("SELECT id,name,uuid,password,traffic_limit,expire_at,used,enabled,note,created_at FROM users ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []User
+	for rows.Next() {
+		var u User
+		var en int
+		if err := rows.Scan(&u.ID, &u.Name, &u.UUID, &u.Password, &u.TrafficLimit, &u.ExpireAt, &u.Used, &en, &u.Note, &u.CreatedAt); err != nil {
+			return nil, err
+		}
+		u.Enabled = en != 0
+		out = append(out, u)
+	}
+	rows.Close()
+	for i := range out {
+		out[i].InboundIDs, _ = s.UserInbounds(out[i].ID)
+	}
+	return out, nil
+}
+
+func (s *Store) GetUser(id int64) (*User, error) {
+	var u User
+	var en int
+	err := s.db.QueryRow("SELECT id,name,uuid,password,traffic_limit,expire_at,used,enabled,note,created_at FROM users WHERE id=?", id).
+		Scan(&u.ID, &u.Name, &u.UUID, &u.Password, &u.TrafficLimit, &u.ExpireAt, &u.Used, &en, &u.Note, &u.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	u.Enabled = en != 0
+	u.InboundIDs, _ = s.UserInbounds(u.ID)
+	return &u, nil
+}
+
+func (s *Store) GetUserByUUID(uuid string) (*User, error) {
+	var id int64
+	if err := s.db.QueryRow("SELECT id FROM users WHERE uuid=?", uuid).Scan(&id); err != nil {
+		return nil, err
+	}
+	return s.GetUser(id)
+}
+
+func (s *Store) CreateUser(u *User) error {
+	if u.CreatedAt == 0 {
+		u.CreatedAt = time.Now().Unix()
+	}
+	res, err := s.db.Exec("INSERT INTO users(name,uuid,password,traffic_limit,expire_at,used,enabled,note,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+		u.Name, u.UUID, u.Password, u.TrafficLimit, u.ExpireAt, u.Used, boolInt(u.Enabled), u.Note, u.CreatedAt)
+	if err != nil {
+		return err
+	}
+	u.ID, _ = res.LastInsertId()
+	return s.SetUserInbounds(u.ID, u.InboundIDs)
+}
+
+func (s *Store) UpdateUser(u *User) error {
+	_, err := s.db.Exec("UPDATE users SET name=?,traffic_limit=?,expire_at=?,enabled=?,note=? WHERE id=?",
+		u.Name, u.TrafficLimit, u.ExpireAt, boolInt(u.Enabled), u.Note, u.ID)
+	if err != nil {
+		return err
+	}
+	if u.InboundIDs != nil {
+		return s.SetUserInbounds(u.ID, u.InboundIDs)
+	}
+	return nil
+}
+
+func (s *Store) DeleteUser(id int64) error {
+	_, _ = s.db.Exec("DELETE FROM user_inbounds WHERE user_id=?", id)
+	_, err := s.db.Exec("DELETE FROM users WHERE id=?", id)
+	return err
+}
+
+func (s *Store) SetUserInbounds(userID int64, ids []int64) error {
+	if _, err := s.db.Exec("DELETE FROM user_inbounds WHERE user_id=?", userID); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, err := s.db.Exec("INSERT OR IGNORE INTO user_inbounds(user_id,inbound_id) VALUES(?,?)", userID, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) UserInbounds(userID int64) ([]int64, error) {
+	rows, err := s.db.Query("SELECT inbound_id FROM user_inbounds WHERE user_id=?", userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err == nil {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+// InboundUsers 某入站下所有启用的用户
+func (s *Store) InboundUsers(inboundID int64) ([]User, error) {
+	rows, err := s.db.Query(`SELECT u.id,u.name,u.uuid,u.password FROM users u
+		JOIN user_inbounds ui ON ui.user_id=u.id WHERE ui.inbound_id=? AND u.enabled=1`, inboundID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []User
+	for rows.Next() {
+		var u User
+		if err := rows.Scan(&u.ID, &u.Name, &u.UUID, &u.Password); err == nil {
+			out = append(out, u)
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) AddUserTraffic(name string, up, down int64) error {
+	_, err := s.db.Exec("UPDATE users SET used=used+? WHERE name=?", up+down, name)
+	return err
+}
+
+func (s *Store) DisableUser(id int64) error {
+	_, err := s.db.Exec("UPDATE users SET enabled=0 WHERE id=?", id)
+	return err
+}
+
 // ---------- Certs ----------
 
 func (s *Store) ListCerts() ([]Cert, error) {
@@ -531,6 +702,33 @@ func (s *Store) UpsertCert(c *Cert) error {
 func (s *Store) DeleteCert(id int64) error {
 	_, err := s.db.Exec("DELETE FROM certs WHERE id=?", id)
 	return err
+}
+
+// ---------- ACME meta ----------
+
+type ACMEMeta struct {
+	CertName string `json:"cert_name"`
+	Domain   string `json:"domain"`
+	Email    string `json:"email"`
+	Provider string `json:"provider"`
+	Creds    string `json:"creds"`
+}
+
+func (s *Store) SaveACMEMeta(m *ACMEMeta) error {
+	_, err := s.db.Exec(`INSERT INTO acme_meta(cert_name,domain,email,provider,creds) VALUES(?,?,?,?,?)
+		ON CONFLICT(cert_name) DO UPDATE SET domain=excluded.domain,email=excluded.email,provider=excluded.provider,creds=excluded.creds`,
+		m.CertName, m.Domain, m.Email, m.Provider, m.Creds)
+	return err
+}
+
+func (s *Store) GetACMEMeta(certName string) (*ACMEMeta, error) {
+	var m ACMEMeta
+	err := s.db.QueryRow("SELECT cert_name,domain,email,provider,creds FROM acme_meta WHERE cert_name=?", certName).
+		Scan(&m.CertName, &m.Domain, &m.Email, &m.Provider, &m.Creds)
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
 }
 
 // ---------- Settings ----------

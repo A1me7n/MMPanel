@@ -185,6 +185,80 @@ func (a *API) acmeAccount(email string) (*acmeUser, error) {
 	return u, nil
 }
 
+func (a *API) issueCert(domain, email, provider string, creds map[string]string) (string, string, int64, error) {
+	acmeMu.Lock()
+	defer acmeMu.Unlock()
+
+	for k, v := range creds {
+		if allowedACMEEnv[k] && v != "" {
+			_ = os.Setenv(k, v)
+		}
+	}
+	u, err := a.acmeAccount(email)
+	if err != nil {
+		return "", "", 0, err
+	}
+	cfg := lego.NewConfig(u)
+	cfg.CADirURL = lego.LEDirectoryProduction
+	client, err := lego.NewClient(cfg)
+	if err != nil {
+		return "", "", 0, fmt.Errorf("创建 acme 客户端失败: %v", err)
+	}
+	var pr challengeProvider
+	switch provider {
+	case "cloudflare":
+		p, err := cloudflare.NewDNSProvider()
+		if err != nil {
+			return "", "", 0, fmt.Errorf("cloudflare 初始化失败: %v", err)
+		}
+		pr = p
+	case "alidns":
+		p, err := alidns.NewDNSProvider()
+		if err != nil {
+			return "", "", 0, fmt.Errorf("alidns 初始化失败: %v", err)
+		}
+		pr = p
+	case "tencentcloud":
+		p, err := tencentcloud.NewDNSProvider()
+		if err != nil {
+			return "", "", 0, fmt.Errorf("tencentcloud 初始化失败: %v", err)
+		}
+		pr = p
+	case "namesilo":
+		p, err := namesilo.NewDNSProvider()
+		if err != nil {
+			return "", "", 0, fmt.Errorf("namesilo 初始化失败: %v", err)
+		}
+		pr = p
+	default:
+		return "", "", 0, fmt.Errorf("不支持的 DNS 服务商: %s", provider)
+	}
+	if err := client.Challenge.SetDNS01Provider(pr); err != nil {
+		return "", "", 0, err
+	}
+	if u.Registration == nil {
+		reg, err := client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
+		if err != nil {
+			return "", "", 0, fmt.Errorf("acme 账号注册失败: %v", err)
+		}
+		u.Registration = reg
+		if b, err := json.Marshal(reg); err == nil {
+			_ = a.st.SetSetting("acme_reg_"+email, string(b))
+		}
+	}
+	res, err := client.Certificate.Obtain(certificate.ObtainRequest{Domains: []string{domain}, Bundle: true})
+	if err != nil {
+		return "", "", 0, fmt.Errorf("申请证书失败: %v", err)
+	}
+	notAfter := time.Now().AddDate(0, 2, 0).Unix()
+	if blk, _ := pem.Decode(res.Certificate); blk != nil {
+		if xc, err := x509.ParseCertificate(blk.Bytes); err == nil {
+			notAfter = xc.NotAfter.Unix()
+		}
+	}
+	return string(res.Certificate), string(res.PrivateKey), notAfter, nil
+}
+
 func (a *API) hACMECert(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Domain   string            `json:"domain"`
@@ -206,95 +280,82 @@ func (a *API) hACMECert(w http.ResponseWriter, r *http.Request) {
 	if req.Name == "" {
 		req.Name = req.Domain
 	}
-
-	acmeMu.Lock()
-	defer acmeMu.Unlock()
-
-	for k, v := range req.Creds {
-		if allowedACMEEnv[k] && v != "" {
-			_ = os.Setenv(k, v)
-		}
-	}
-	u, err := a.acmeAccount(req.Email)
+	certPEM, keyPEM, notAfter, err := a.issueCert(req.Domain, req.Email, req.Provider, req.Creds)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, 400, err.Error())
 		return
 	}
-	cfg := lego.NewConfig(u)
-	cfg.CADirURL = lego.LEDirectoryProduction
-	client, err := lego.NewClient(cfg)
-	if err != nil {
-		writeErr(w, 500, "创建 acme 客户端失败: "+err.Error())
-		return
-	}
-	var pr challengeProvider
-	switch req.Provider {
-	case "cloudflare":
-		p, err := cloudflare.NewDNSProvider()
-		if err != nil {
-			writeErr(w, 400, "cloudflare 初始化失败: "+err.Error())
-			return
-		}
-		pr = p
-	case "alidns":
-		p, err := alidns.NewDNSProvider()
-		if err != nil {
-			writeErr(w, 400, "alidns 初始化失败: "+err.Error())
-			return
-		}
-		pr = p
-	case "tencentcloud":
-		p, err := tencentcloud.NewDNSProvider()
-		if err != nil {
-			writeErr(w, 400, "tencentcloud 初始化失败: "+err.Error())
-			return
-		}
-		pr = p
-	case "namesilo":
-		p, err := namesilo.NewDNSProvider()
-		if err != nil {
-			writeErr(w, 400, "namesilo 初始化失败: "+err.Error())
-			return
-		}
-		pr = p
-	default:
-		writeErr(w, 400, "不支持的 DNS 服务商: "+req.Provider)
-		return
-	}
-	if err := client.Challenge.SetDNS01Provider(pr); err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	if u.Registration == nil {
-		reg, err := client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
-		if err != nil {
-			writeErr(w, 400, "acme 账号注册失败: "+err.Error())
-			return
-		}
-		u.Registration = reg
-		if b, err := json.Marshal(reg); err == nil {
-			_ = a.st.SetSetting("acme_reg_"+req.Email, string(b))
-		}
-	}
-	res, err := client.Certificate.Obtain(certificate.ObtainRequest{Domains: []string{req.Domain}, Bundle: true})
-	if err != nil {
-		writeErr(w, 400, "申请证书失败: "+err.Error())
-		return
-	}
-	notAfter := time.Now().AddDate(0, 2, 0).Unix()
-	if blk, _ := pem.Decode(res.Certificate); blk != nil {
-		if xc, err := x509.ParseCertificate(blk.Bytes); err == nil {
-			notAfter = xc.NotAfter.Unix()
-		}
-	}
-	c := &store.Cert{Name: req.Name, Domain: req.Domain, CertPEM: string(res.Certificate),
-		KeyPEM: string(res.PrivateKey), Source: "acme", Provider: req.Provider,
-		NotAfter: notAfter, CreatedAt: time.Now().Unix()}
+	c := &store.Cert{Name: req.Name, Domain: req.Domain, CertPEM: certPEM, KeyPEM: keyPEM,
+		Source: "acme", Provider: req.Provider, NotAfter: notAfter, CreatedAt: time.Now().Unix()}
 	if err := a.st.UpsertCert(c); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	if b, _ := json.Marshal(req.Creds); b != nil {
+		_ = a.st.SaveACMEMeta(&store.ACMEMeta{CertName: req.Name, Domain: req.Domain, Email: req.Email,
+			Provider: req.Provider, Creds: string(b)})
+	}
 	writeJSON(w, map[string]any{"ok": true, "domain": req.Domain, "not_after": notAfter})
+}
+
+// acmeRenewLoop 每天检查一次 ACME 证书，到期前 15 天内自动续期并重新下发
+func (a *API) acmeRenewLoop() {
+	t := time.NewTicker(24 * time.Hour)
+	for range t.C {
+		a.renewCerts()
+	}
+}
+
+func (a *API) renewCerts() {
+	list, err := a.st.ListCerts()
+	if err != nil {
+		return
+	}
+	now := time.Now().Unix()
+	for _, c := range list {
+		if c.Source != "acme" || c.NotAfter == 0 || c.NotAfter-now > 15*86400 {
+			continue
+		}
+		meta, err := a.st.GetACMEMeta(c.Name)
+		if err != nil || meta == nil {
+			continue
+		}
+		creds := map[string]string{}
+		_ = json.Unmarshal([]byte(meta.Creds), &creds)
+		certPEM, keyPEM, notAfter, err := a.issueCert(meta.Domain, meta.Email, meta.Provider, creds)
+		if err != nil {
+			a.tgNotify("⚠️ MMPanel: 证书 " + c.Name + " 自动续期失败: " + err.Error())
+			continue
+		}
+		_ = a.st.UpsertCert(&store.Cert{Name: c.Name, Domain: c.Domain, CertPEM: certPEM, KeyPEM: keyPEM,
+			Source: "acme", Provider: c.Provider, NotAfter: notAfter, CreatedAt: c.CreatedAt})
+		a.redeployCertUsers(c.Name)
+		a.tgNotify("🔁 MMPanel: 证书 " + c.Name + " 已自动续期")
+	}
+}
+
+// redeployCertUsers 把引用该证书的 tls 入站所在服务器重新下发
+func (a *API) redeployCertUsers(certName string) {
+	servers, err := a.st.ListServers()
+	if err != nil {
+		return
+	}
+	for _, sv := range servers {
+		ins, err := a.st.ListInbounds(sv.ID)
+		if err != nil {
+			continue
+		}
+		hit := false
+		for _, in := range ins {
+			if in.Enabled && in.Security == "tls" && buildSpec(in).CertName == certName {
+				hit = true
+				break
+			}
+		}
+		if hit {
+			_, _ = a.deployServer(sv.ID)
+		}
+	}
 }
 
 type challengeProvider interface {

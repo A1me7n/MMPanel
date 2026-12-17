@@ -65,6 +65,7 @@ pre{background:#0a0c10;border:1px solid var(--line);border-radius:8px;padding:10
         <div class="tab on" data-v="servers" onclick="switchTab('servers')">服务器</div>
         <div class="tab" data-v="inbounds" onclick="switchTab('inbounds')">入站</div>
         <div class="tab" data-v="subs" onclick="switchTab('subs')">订阅</div>
+        <div class="tab" data-v="users" onclick="switchTab('users')">用户</div>
         <div class="tab" data-v="certs" onclick="switchTab('certs')">证书</div>
         <div class="tab" data-v="settings" onclick="switchTab('settings')">设置</div>
       </div>
@@ -110,6 +111,17 @@ pre{background:#0a0c10;border:1px solid var(--line);border-radius:8px;padding:10
         <table><thead><tr><th>名称</th><th>订阅链接</th><th>操作</th></tr></thead>
         <tbody id="subBody"></tbody></table>
       </div>
+      <div id="usersView" class="hidden">
+        <div class="row">
+          <input id="usrName" placeholder="用户名（字母/数字/-/_）" style="width:180px">
+          <input id="usrQuota" type="number" placeholder="流量上限 GB（0=不限）" style="width:170px">
+          <input id="usrExpire" type="date" title="到期日">
+          <button class="pri" onclick="addUser()">添加用户</button>
+        </div>
+        <div id="usrInbounds" class="row muted"></div>
+        <table><thead><tr><th>用户</th><th>状态</th><th>已用/上限</th><th>到期</th><th>节点</th><th>订阅链接</th><th></th></tr></thead>
+        <tbody id="usrBody"></tbody></table>
+      </div>
       <div id="settingsView" class="hidden">
         <div class="card">
           <h3>Telegram 通知（服务器上下线 / 证书将过期）</h3>
@@ -153,7 +165,7 @@ pre{background:#0a0c10;border:1px solid var(--line);border-radius:8px;padding:10
   </div>
 </div>
 <script>
-let state={tab:'servers',servers:[],inbounds:[],subs:[],certs:[]};
+let state={tab:'servers',servers:[],inbounds:[],subs:[],certs:[],users:[]};
 const $=s=>document.querySelector(s);
 function toast(msg,ms=4000){let t=document.createElement('div');t.className='toast';t.textContent=msg;document.body.appendChild(t);setTimeout(()=>t.remove(),ms)}
 async function api(path,opt={}){
@@ -178,8 +190,8 @@ async function changePw(){
   toast('密码已修改，请重新登录');setTimeout(()=>location.reload(),900);
 }
 function switchTab(v){state.tab=v;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('on',t.dataset.v===v));
-  for(const x of ['servers','inbounds','subs','certs','settings'])$('#'+x+'View').classList.toggle('hidden',x!==v);
-  if(v==='inbounds')renderInbounds();if(v==='subs')renderSubs();if(v==='certs')renderCerts();if(v==='settings')renderSettings();
+  for(const x of ['servers','inbounds','subs','certs','settings','users'])$('#'+x+'View').classList.toggle('hidden',x!==v);
+  if(v==='inbounds')renderInbounds();if(v==='subs')renderSubs();if(v==='certs')renderCerts();if(v==='settings')renderSettings();if(v==='users')renderUsers();
 }
 async function loadAll(){
   try{
@@ -188,6 +200,7 @@ async function loadAll(){
     state.inbounds=(await api('/api/inbounds')).data||[];
     state.subs=(await api('/api/subscriptions')).data||[];
     state.certs=(await api('/api/certs')).data||[];
+    state.users=(await api('/api/users')).data||[];
     renderServers();renderInbounds();renderSubs();
   }catch(e){}
 }
@@ -292,6 +305,33 @@ function renderCerts(){
   const sel=$('#inbCert');
   sel.innerHTML='<option value="">证书：默认路径</option>'+state.certs.map(c=>`<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('');
 }
+function renderUsers(){
+  const tb=$('#usrBody');tb.innerHTML='';
+  for(const u of state.users){
+    const exp=u.expire_at?new Date(u.expire_at*1000).toLocaleDateString():'不限';
+    const url=location.origin+'/sub/u/'+u.uuid;
+    const tr=document.createElement('tr');
+    tr.innerHTML=`<td>${esc(u.name)}</td><td>${u.enabled?'<span class="tag on">启用</span>':'<span class="tag off">停用</span>'}</td>
+      <td class="mono">${fmtBytes(u.used)} / ${u.traffic_limit?fmtBytes(u.traffic_limit):'∞'}</td>
+      <td class="muted">${exp}</td><td class="muted">${u.inbound_ids.length}</td>
+      <td class="mono"><a href="${url}" target="_blank">复制</a></td>
+      <td style="white-space:nowrap"><button onclick="copyText('${url}')">复制</button> <button onclick="deployUser(${u.id})">部署</button> <button class="del" onclick="delUser(${u.id})">删除</button></td>`;
+    tb.appendChild(tr);
+  }
+  const box=$('#usrInbounds');
+  if(!box.dataset.filled){box.innerHTML='<span>节点范围：</span>'+state.inbounds.map(i=>`<label><input type="checkbox" value="${i.id}" checked> ${esc(i.name)}</label>`).join(' ');box.dataset.filled='1'}
+}
+async function addUser(){
+  const name=$('#usrName').value.trim();if(!name){toast('请填用户名');return}
+  const ids=[...document.querySelectorAll('#usrInbounds input:checked')].map(x=>+x.value);
+  const gb=+$('#usrQuota').value||0;
+  const exp=$('#usrExpire').value?Math.floor(new Date($('#usrExpire').value+'T23:59:59').getTime()/1000):0;
+  const d=await api('/api/users',{method:'POST',body:JSON.stringify({name,traffic_limit:gb*1024*1024*1024,expire_at:exp,inbound_ids:ids})});
+  if(!d.ok){toast(d.error||'失败');return}
+  $('#usrName').value='';$('#usrQuota').value='';loadAll();
+}
+async function delUser(id){if(!confirm('删除该用户？'))return;await api('/api/users/'+id,{method:'DELETE'});loadAll()}
+async function deployUser(id){const d=await api('/api/users/'+id+'/deploy',{method:'POST',body:JSON.stringify({})});toast(d.ok?'✅ '+(d.message||'已下发'):'❌ '+(d.error||''));}
 async function renderSettings(){
   const d=await api('/api/settings');
   $('#tgToken').value=d.tg_bot_token||'';$('#tgChat').value=d.tg_chat_id||'';

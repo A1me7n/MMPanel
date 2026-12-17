@@ -140,54 +140,80 @@ func writeFiles(files []agentFile) error {
 	return nil
 }
 
-// queryTraffic 通过 xray api 查询各入站流量（并清零计数器）
+// queryTraffic 通过 xray api 查询各入站与各用户的流量（并清零计数器）
 func queryTraffic() (map[string]map[string]int64, error) {
 	bin, err := exec.LookPath("xray")
 	if err != nil {
 		return nil, errors.New("未找到 xray 可执行文件")
 	}
-	cmd := exec.Command(bin, "api", "statsquery", "--server=127.0.0.1:10085", "-pattern", "inbound>>>", "-reset")
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("statsquery 失败: %v", err)
-	}
-	var resp struct {
-		Stat []struct {
-			Name  string `json:"name"`
-			Value any    `json:"value"`
-		} `json:"stat"`
-	}
-	if err := json.Unmarshal(out, &resp); err != nil {
-		return nil, err
-	}
 	res := map[string]map[string]int64{}
-	for _, st := range resp.Stat {
-		// name 形如 inbound>>>in-NAME>>>traffic>>>uplink
-		parts := strings.Split(st.Name, ">>>")
-		if len(parts) != 4 || parts[0] != "inbound" {
-			continue
+
+	run := func(pattern string) ([]struct {
+		Name  string `json:"name"`
+		Value any    `json:"value"`
+	}, error) {
+		cmd := exec.Command(bin, "api", "statsquery", "--server=127.0.0.1:10085", "-pattern", pattern, "-reset")
+		out, err := cmd.Output()
+		if err != nil {
+			return nil, err
 		}
-		if parts[1] == "api" {
-			continue
+		var resp struct {
+			Stat []struct {
+				Name  string `json:"name"`
+				Value any    `json:"value"`
+			} `json:"stat"`
 		}
-		name := strings.TrimPrefix(parts[1], "in-")
-		var v int64
-		switch t := st.Value.(type) {
-		case float64:
-			v = int64(t)
-		case string:
-			_, _ = fmt.Sscanf(t, "%d", &v)
+		if err := json.Unmarshal(out, &resp); err != nil {
+			return nil, err
 		}
-		m := res[name]
+		return resp.Stat, nil
+	}
+	add := func(key, dir string, v int64) {
+		m := res[key]
 		if m == nil {
 			m = map[string]int64{"up": 0, "down": 0}
-			res[name] = m
+			res[key] = m
 		}
-		switch parts[3] {
+		switch dir {
 		case "uplink":
 			m["up"] += v
 		case "downlink":
 			m["down"] += v
+		}
+	}
+	toInt := func(x any) int64 {
+		switch t := x.(type) {
+		case float64:
+			return int64(t)
+		case string:
+			var v int64
+			_, _ = fmt.Sscanf(t, "%d", &v)
+			return v
+		}
+		return 0
+	}
+
+	// 入站维度
+	if stats, err := run("inbound>>>"); err == nil {
+		for _, st := range stats {
+			parts := strings.Split(st.Name, ">>>")
+			if len(parts) != 4 || parts[1] == "api" {
+				continue
+			}
+			add(strings.TrimPrefix(parts[1], "in-"), parts[3], toInt(st.Value))
+		}
+	} else {
+		return nil, fmt.Errorf("statsquery(inbound) 失败: %v", err)
+	}
+	// 用户维度
+	if stats, err := run("user>>>"); err == nil {
+		for _, st := range stats {
+			parts := strings.Split(st.Name, ">>>")
+			if len(parts) != 4 || !strings.HasPrefix(parts[1], "u-") {
+				continue
+			}
+			name := strings.TrimPrefix(strings.Split(parts[1], "@")[0], "u-")
+			add("user:"+name, parts[3], toInt(st.Value))
 		}
 	}
 	return res, nil

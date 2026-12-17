@@ -30,6 +30,15 @@ type InboundSpec struct {
 	Password  string `json:"password,omitempty"`     // trojan / ss
 	Method    string `json:"method,omitempty"`       // ss 加密方式
 	CertName  string `json:"cert_name,omitempty"`    // tls 用的证书名（证书库里）
+	Clients   []Client `json:"clients,omitempty"`   // 额外用户（多用户）
+}
+
+// Client 入站下的一个用户
+type Client struct {
+	UUID     string `json:"uuid,omitempty"`
+	Password string `json:"password,omitempty"`
+	Email    string `json:"email,omitempty"`
+	Flow     string `json:"flow,omitempty"`
 }
 
 // BuildConfig 生成 xray 服务端配置
@@ -84,19 +93,32 @@ func buildInbound(s InboundSpec) map[string]any {
 
 	switch s.Protocol {
 	case "vless":
+		clients := []any{}
 		client := map[string]any{"id": s.UUID, "email": s.Name + "@mmpanel"}
 		if s.Flow != "" {
 			client["flow"] = s.Flow
 		}
-		in["settings"] = map[string]any{"clients": []any{client}, "decryption": "none"}
+		clients = append(clients, client)
+		for _, c := range s.Clients {
+			cc := map[string]any{"id": defaultStr(c.UUID, s.UUID), "email": defaultStr(c.Email, s.Name+"@mmpanel")}
+			if s.Flow != "" {
+				cc["flow"] = s.Flow
+			}
+			clients = append(clients, cc)
+		}
+		in["settings"] = map[string]any{"clients": clients, "decryption": "none"}
 	case "vmess":
-		in["settings"] = map[string]any{"clients": []any{
-			map[string]any{"id": s.UUID, "email": s.Name + "@mmpanel", "alterId": 0},
-		}}
+		clients := []any{map[string]any{"id": s.UUID, "email": s.Name + "@mmpanel", "alterId": 0}}
+		for _, c := range s.Clients {
+			clients = append(clients, map[string]any{"id": defaultStr(c.UUID, s.UUID), "email": defaultStr(c.Email, s.Name+"@mmpanel"), "alterId": 0})
+		}
+		in["settings"] = map[string]any{"clients": clients}
 	case "trojan":
-		in["settings"] = map[string]any{"clients": []any{
-			map[string]any{"password": s.Password, "email": s.Name + "@mmpanel"},
-		}}
+		clients := []any{map[string]any{"password": s.Password, "email": s.Name + "@mmpanel"}}
+		for _, c := range s.Clients {
+			clients = append(clients, map[string]any{"password": defaultStr(c.Password, s.Password), "email": defaultStr(c.Email, s.Name+"@mmpanel")})
+		}
+		in["settings"] = map[string]any{"clients": clients}
 	case "shadowsocks":
 		in["settings"] = map[string]any{
 			"method":   defaultStr(s.Method, "2022-blake3-aes-128-gcm"),
