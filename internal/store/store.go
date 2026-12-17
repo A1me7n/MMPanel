@@ -38,6 +38,8 @@ type Inbound struct {
 	Security  string `json:"security"`  // none / tls / reality
 	Params    string `json:"params"`    // JSON blob
 	Enabled   bool   `json:"enabled"`
+	Up        int64  `json:"up"`
+	Down      int64  `json:"down"`
 	CreatedAt int64  `json:"created_at"`
 }
 
@@ -86,6 +88,8 @@ CREATE TABLE IF NOT EXISTS inbounds (
   security TEXT NOT NULL DEFAULT 'none',
   params TEXT NOT NULL DEFAULT '{}',
   enabled INTEGER NOT NULL DEFAULT 1,
+  up INTEGER NOT NULL DEFAULT 0,
+  down INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS subscriptions (
@@ -98,7 +102,36 @@ CREATE TABLE IF NOT EXISTS subscriptions (
   used INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS certs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT UNIQUE NOT NULL,
+  domain TEXT NOT NULL DEFAULT '',
+  cert_pem TEXT NOT NULL,
+  key_pem TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'upload',
+  provider TEXT NOT NULL DEFAULT '',
+  not_after INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL DEFAULT ''
+);
 `
+
+// Cert 一张证书
+type Cert struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Domain    string `json:"domain"`
+	CertPEM   string `json:"cert_pem,omitempty"`
+	KeyPEM    string `json:"key_pem,omitempty"`
+	Source    string `json:"source"`
+	Provider  string `json:"provider"`
+	NotAfter  int64  `json:"not_after"`
+	CreatedAt int64  `json:"created_at"`
+}
+
 
 func Open(path string) (*Store, error) {
 	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)")
@@ -109,6 +142,13 @@ func Open(path string) (*Store, error) {
 	s := &Store{db: db}
 	if _, err := db.Exec(schema); err != nil {
 		return nil, err
+	}
+	// 老库补列（新库已含，忽略 duplicate column 错误）
+	for _, stmt := range []string{
+		"ALTER TABLE inbounds ADD COLUMN up INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE inbounds ADD COLUMN down INTEGER NOT NULL DEFAULT 0",
+	} {
+		_, _ = db.Exec(stmt)
 	}
 	return s, nil
 }
@@ -167,6 +207,35 @@ func (s *Store) CheckSession(t string) (int64, bool) {
 }
 
 func (s *Store) DeleteSession(t string) { _, _ = s.db.Exec("DELETE FROM sessions WHERE token=?", t) }
+
+// UpdatePassword 修改管理员密码
+func (s *Store) UpdatePassword(adminID int64, oldPw, newPw string) error {
+	var hash string
+	if err := s.db.QueryRow("SELECT password_hash FROM admins WHERE id=?", adminID).Scan(&hash); err != nil {
+		return errors.New("账号不存在")
+	}
+	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(oldPw)) != nil {
+		return errors.New("原密码不正确")
+	}
+	if len(newPw) < 6 {
+		return errors.New("新密码至少 6 位")
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(newPw), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec("UPDATE admins SET password_hash=? WHERE id=?", string(h), adminID)
+	return err
+}
+
+// AdminIDBySession 从会话拿管理员 id
+func (s *Store) AdminIDBySession(t string) int64 {
+	id, ok := s.CheckSession(t)
+	if !ok {
+		return 0
+	}
+	return id
+}
 
 // ---------- Servers ----------
 
@@ -271,7 +340,7 @@ func (s *Store) TouchServer(id int64) {
 // ---------- Inbounds ----------
 
 func (s *Store) ListInbounds(serverID int64) ([]Inbound, error) {
-	q := "SELECT id,server_id,name,protocol,port,transport,security,params,enabled,created_at FROM inbounds"
+	q := "SELECT id,server_id,name,protocol,port,transport,security,params,enabled,up,down,created_at FROM inbounds"
 	args := []any{}
 	if serverID > 0 {
 		q += " WHERE server_id=?"
@@ -287,7 +356,7 @@ func (s *Store) ListInbounds(serverID int64) ([]Inbound, error) {
 	for rows.Next() {
 		var x Inbound
 		var en int
-		if err := rows.Scan(&x.ID, &x.ServerID, &x.Name, &x.Protocol, &x.Port, &x.Transport, &x.Security, &x.Params, &en, &x.CreatedAt); err != nil {
+		if err := rows.Scan(&x.ID, &x.ServerID, &x.Name, &x.Protocol, &x.Port, &x.Transport, &x.Security, &x.Params, &en, &x.Up, &x.Down, &x.CreatedAt); err != nil {
 			return nil, err
 		}
 		x.Enabled = en == 1
@@ -299,8 +368,8 @@ func (s *Store) ListInbounds(serverID int64) ([]Inbound, error) {
 func (s *Store) GetInbound(id int64) (*Inbound, error) {
 	var x Inbound
 	var en int
-	err := s.db.QueryRow("SELECT id,server_id,name,protocol,port,transport,security,params,enabled,created_at FROM inbounds WHERE id=?", id).
-		Scan(&x.ID, &x.ServerID, &x.Name, &x.Protocol, &x.Port, &x.Transport, &x.Security, &x.Params, &en, &x.CreatedAt)
+	err := s.db.QueryRow("SELECT id,server_id,name,protocol,port,transport,security,params,enabled,up,down,created_at FROM inbounds WHERE id=?", id).
+		Scan(&x.ID, &x.ServerID, &x.Name, &x.Protocol, &x.Port, &x.Transport, &x.Security, &x.Params, &en, &x.Up, &x.Down, &x.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -406,6 +475,75 @@ func (s *Store) CountAll() (servers, inbounds, subs int) {
 	_ = s.db.QueryRow("SELECT count(*) FROM inbounds").Scan(&inbounds)
 	_ = s.db.QueryRow("SELECT count(*) FROM subscriptions").Scan(&subs)
 	return
+}
+
+// AddInboundTraffic 累加某服务器某入站的流量
+func (s *Store) AddInboundTraffic(serverID int64, name string, up, down int64) error {
+	_, err := s.db.Exec("UPDATE inbounds SET up=up+?, down=down+? WHERE server_id=? AND name=?", up, down, serverID, name)
+	return err
+}
+
+// ---------- Certs ----------
+
+func (s *Store) ListCerts() ([]Cert, error) {
+	rows, err := s.db.Query("SELECT id,name,domain,source,provider,not_after,created_at FROM certs ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Cert
+	for rows.Next() {
+		var c Cert
+		if err := rows.Scan(&c.ID, &c.Name, &c.Domain, &c.Source, &c.Provider, &c.NotAfter, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+func (s *Store) GetCertByName(name string) (*Cert, error) {
+	var c Cert
+	err := s.db.QueryRow("SELECT id,name,domain,cert_pem,key_pem,source,provider,not_after,created_at FROM certs WHERE name=?", name).
+		Scan(&c.ID, &c.Name, &c.Domain, &c.CertPEM, &c.KeyPEM, &c.Source, &c.Provider, &c.NotAfter, &c.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+func (s *Store) UpsertCert(c *Cert) error {
+	if c.CreatedAt == 0 {
+		c.CreatedAt = time.Now().Unix()
+	}
+	_, err := s.db.Exec(`INSERT INTO certs(name,domain,cert_pem,key_pem,source,provider,not_after,created_at)
+		VALUES(?,?,?,?,?,?,?,?)
+		ON CONFLICT(name) DO UPDATE SET domain=excluded.domain, cert_pem=excluded.cert_pem,
+			key_pem=excluded.key_pem, source=excluded.source, provider=excluded.provider,
+			not_after=excluded.not_after`,
+		c.Name, c.Domain, c.CertPEM, c.KeyPEM, c.Source, c.Provider, c.NotAfter, c.CreatedAt)
+	return err
+}
+
+func (s *Store) DeleteCert(id int64) error {
+	_, err := s.db.Exec("DELETE FROM certs WHERE id=?", id)
+	return err
+}
+
+// ---------- Settings ----------
+
+func (s *Store) GetSetting(k string) string {
+	var v string
+	_ = s.db.QueryRow("SELECT value FROM settings WHERE key=?", k).Scan(&v)
+	return v
+}
+
+func (s *Store) SetSetting(k, v string) error {
+	_, err := s.db.Exec("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", k, v)
+	return err
 }
 
 func (s *Store) DB() *sql.DB { return s.db }

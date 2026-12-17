@@ -29,6 +29,7 @@ type InboundSpec struct {
 	Target    string `json:"target,omitempty"`       // reality target e.g. www.microsoft.com:443
 	Password  string `json:"password,omitempty"`     // trojan / ss
 	Method    string `json:"method,omitempty"`       // ss 加密方式
+	CertName  string `json:"cert_name,omitempty"`    // tls 用的证书名（证书库里）
 }
 
 // BuildConfig 生成 xray 服务端配置
@@ -37,9 +38,14 @@ func BuildConfig(inbounds []InboundSpec) map[string]any {
 	for _, s := range inbounds {
 		ins = append(ins, buildInbound(s))
 	}
+	ins = append(ins, map[string]any{
+		"tag": "api", "listen": "127.0.0.1", "port": 10085,
+		"protocol": "dokodemo-door", "settings": map[string]any{"address": "127.0.0.1"},
+	})
 	return map[string]any{
 		"log": map[string]any{"loglevel": "warning"},
 		"stats": map[string]any{},
+		"api": map[string]any{"tag": "api", "services": []string{"HandlerService", "StatsService"}},
 		"policy": map[string]any{
 			"levels": map[string]any{
 				"0": map[string]any{
@@ -60,6 +66,7 @@ func BuildConfig(inbounds []InboundSpec) map[string]any {
 		"routing": map[string]any{
 			"domainStrategy": "AsIs",
 			"rules": []any{
+				map[string]any{"type": "field", "inboundTag": []string{"api"}, "outboundTag": "api"},
 				map[string]any{"type": "field", "ip": []string{"geoip:private"}, "outboundTag": "block"},
 			},
 		},
@@ -113,11 +120,16 @@ func buildInbound(s InboundSpec) map[string]any {
 		stream["realitySettings"] = rs
 	case "tls":
 		stream["security"] = "tls"
+		certFile, keyFile := "/usr/local/etc/xray/cert.crt", "/usr/local/etc/xray/cert.key"
+		if s.CertName != "" {
+			certFile = "/usr/local/etc/xray/certs/" + s.CertName + ".crt"
+			keyFile = "/usr/local/etc/xray/certs/" + s.CertName + ".key"
+		}
 		stream["tlsSettings"] = map[string]any{
 			"serverName": s.SNI,
 			"certificates": []any{map[string]any{
-				"certificateFile": "/usr/local/etc/xray/cert.crt",
-				"keyFile":         "/usr/local/etc/xray/cert.key",
+				"certificateFile": certFile,
+				"keyFile":         keyFile,
 			}},
 		}
 	default:

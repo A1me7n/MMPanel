@@ -6,7 +6,7 @@
 > 纯 Go 单二进制（主控和 Agent 同一个程序），SQLite 存储，前端内嵌。
 > 不依赖 Docker / Node / PostgreSQL。
 
-## 功能（v0.1 已实现）
+## 功能（v0.2 已实现）
 
 - **Master-Agent 架构**：Agent 通过 WebSocket 连回主控（自动重连），主控下发 Xray 配置、Agent 落盘 + 校验 + 重启
 - **服务器管理**：添加/删除/改地址、轮换 token、一键安装命令（curl 一条命令装 Agent）
@@ -14,7 +14,13 @@
   传输 tcp / ws；安全层 reality / tls / none
 - **Xray 配置自动生成**：stats、sniffing、geoip:private 阻断、freedom/blackhole 出站
 - **订阅**：一个订阅对应一组入站；三种格式自动识别（Clash/mihomo YAML、V2Ray base64、sing-box JSON）
-- **Web UI**：登录 / 概览 / 服务器 / 入站 / 订阅 三个 Tab
+- **Web UI**：登录 / 概览 / 服务器 / 入站 / 订阅 / 证书 / 设置
+- **改密**：`POST /api/password`（旧密码校验，改完失效旧会话）
+- **证书**：上传 PEM 或 ACME DNS-01 自动申请（Cloudflare / 阿里云 / 腾讯云 / Namesilo）；tls 入站按证书名引用，部署时自动下发到节点 `/usr/local/etc/xray/certs/<name>.crt|.key`
+- **流量统计**：生成的 xray 配置自带 api inbound（127.0.0.1:10085），主控每 60s 让 Agent 跑 `xray api statsquery -reset`，按入站累加 up/down；订阅响应头带 `Subscription-Userinfo`（含流量上限与到期）
+- **订阅配额/到期**：创建订阅时可填 流量上限(GB) 与 到期日
+- **Telegram 通知**：服务器上下线、证书 7 天内到期 → 发 TG 消息（设置页配置 bot token/chat id，可发测试消息）
+- **MCP 接口**：`POST /mcp` JSON-RPC 2.0，`Authorization: Bearer <mcp_token>`；9 个工具（overview/list_servers/list_inbounds/create_inbound/deploy_server/deploy_inbound/poll_traffic/list_certs/create_subscription）
 
 ## 快速开始（主控）
 
@@ -62,6 +68,14 @@ curl -fsSL http://主控IP:12889/agent.sh | sudo bash -s -- --master http://主�
 | GET/POST | `/api/subscriptions` | 列表 / 新建 |
 | PUT/DELETE | `/api/subscriptions/{id}` | 改 / 删 |
 | GET | `/sub/{token}` | 公开订阅（clash/v2ray/singbox） |
+| POST | `/api/password` | 改密码 `{old,new}` |
+| GET/POST | `/api/certs` | 证书列表 / 上传（`name,cert_pem,key_pem`） |
+| POST | `/api/certs/acme` | ACME 申请（`domain,email,provider,creds{}`） |
+| DELETE | `/api/certs/{id}` | 删证书 |
+| GET/POST | `/api/settings` | 通知/MCP 配置 |
+| POST | `/api/settings/test-notify` | 发 TG 测试消息 |
+| POST | `/api/servers/{id}/traffic` | 立即拉取该服务器流量 |
+| POST | `/mcp` | MCP（JSON-RPC 2.0，Bearer token） |
 | GET | `/agent/ws` | Agent WebSocket（`?token=`） |
 | GET | `/agent.sh` | Agent 一键安装脚本 |
 
@@ -78,14 +92,17 @@ internal/web/index.html   单页前端（go:embed）
 
 ## 路线图（待实现，按参考产品功能对齐）
 
-- [ ] ACME 证书自动申请/续期（Cloudflare/阿里/腾讯/Namesilo）并分发到引用它的服务器
-- [ ] 流量统计：xray stats API 采集 → 用户/订阅流量配额、到期时间
+- [x] 改密码
+- [x] 证书：上传 + ACME（DNS-01）+ 下发到节点（**自动续期还没做**，目前手动再点一次申请）
+- [x] 流量统计：xray stats API 采集 → 入站流量，订阅配额/到期（**超额自动断网还没做**）
+- [x] Telegram 通知（上下线 / 证书将过期）
+- [x] MCP 接口
 - [ ] 用户/套餐体系（流量、周期、限速、节点范围）、Telegram 绑定 + Mini App
 - [ ] 更多协议：Hysteria2 / AnyTLS / Snell / Mieru / WireGuard / Miu
 - [ ] 模板系统（V2 ACL4SSR → V3 mihomo）、12+ 客户端格式
 - [ ] 节点测速、限速器、端口转发 / 反向隧道 / XHTTP
-- [ ] 通知（Telegram/SMTP/各种 webhook）、WebDAV/S3 备份
-- [ ] MCP 接口（让 AI 管控面板）
+- [ ] 通知补充：SMTP/webhook、WebDAV/S3 备份
+- [ ] 过期/超额自动停用订阅
 
 ## 注意事项
 

@@ -11,19 +11,27 @@ import (
 // ---- 主控 ⇄ Agent 消息 ----
 
 type msgIn struct {
-	Type        string          `json:"type"` // hello / result / status
-	ID          string          `json:"id"`
-	Version     string          `json:"version"`
-	OK          bool            `json:"ok"`
-	Msg         string          `json:"msg"`
-	XrayRunning bool            `json:"xray_running"`
-	Raw         json.RawMessage `json:"-"`
+	Type        string                       `json:"type"` // hello / result / status / traffic
+	ID          string                       `json:"id"`
+	Version     string                       `json:"version"`
+	OK          bool                         `json:"ok"`
+	Msg         string                       `json:"msg"`
+	XrayRunning bool                         `json:"xray_running"`
+	Traffic     map[string]map[string]int64  `json:"traffic"`
+	Raw         json.RawMessage              `json:"-"`
+}
+
+type fileSpec struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+	Mode    string `json:"mode,omitempty"`
 }
 
 type msgOut struct {
-	Type   string `json:"type"` // apply / status
-	ID     string `json:"id"`
-	Config any    `json:"config,omitempty"`
+	Type   string     `json:"type"` // apply / status / traffic
+	ID     string     `json:"id"`
+	Config any        `json:"config,omitempty"`
+	Files  []fileSpec `json:"files,omitempty"`
 }
 
 type agentConn struct {
@@ -65,7 +73,7 @@ func (a *agentConn) sendStatus() (msgIn, error) {
 	}
 }
 
-func (a *agentConn) apply(config any) (msgIn, error) {
+func (a *agentConn) traffic() (msgIn, error) {
 	id := randID()
 	ch := make(chan msgIn, 1)
 	a.mu.Lock()
@@ -76,7 +84,29 @@ func (a *agentConn) apply(config any) (msgIn, error) {
 		delete(a.pending, id)
 		a.mu.Unlock()
 	}()
-	if err := a.write(msgOut{Type: "apply", ID: id, Config: config}); err != nil {
+	if err := a.write(msgOut{Type: "traffic", ID: id}); err != nil {
+		return msgIn{}, err
+	}
+	select {
+	case r := <-ch:
+		return r, nil
+	case <-time.After(20 * time.Second):
+		return msgIn{}, errTimeout
+	}
+}
+
+func (a *agentConn) apply(config any, files []fileSpec) (msgIn, error) {
+	id := randID()
+	ch := make(chan msgIn, 1)
+	a.mu.Lock()
+	a.pending[id] = ch
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.pending, id)
+		a.mu.Unlock()
+	}()
+	if err := a.write(msgOut{Type: "apply", ID: id, Config: config, Files: files}); err != nil {
 		return msgIn{}, err
 	}
 	select {
@@ -129,6 +159,16 @@ func (h *Hub) Get(srvID int64) *agentConn {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.conns[srvID]
+}
+
+func (h *Hub) snapshot() map[int64]*agentConn {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	m := make(map[int64]*agentConn, len(h.conns))
+	for k, v := range h.conns {
+		m[k] = v
+	}
+	return m
 }
 
 func (h *Hub) OnlineIDs() map[int64]bool {

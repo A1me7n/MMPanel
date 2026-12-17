@@ -58,13 +58,15 @@ pre{background:#0a0c10;border:1px solid var(--line);border-radius:8px;padding:10
     <div class="wrap">
       <header>
         <div class="logo">MM<span>Panel</span></div>
-        <div><button onclick="logout()">退出</button></div>
+        <div><button onclick="changePw()">改密码</button> <button onclick="logout()">退出</button></div>
       </header>
       <div class="stats" id="stats"></div>
       <div class="tabs">
         <div class="tab on" data-v="servers" onclick="switchTab('servers')">服务器</div>
         <div class="tab" data-v="inbounds" onclick="switchTab('inbounds')">入站</div>
         <div class="tab" data-v="subs" onclick="switchTab('subs')">订阅</div>
+        <div class="tab" data-v="certs" onclick="switchTab('certs')">证书</div>
+        <div class="tab" data-v="settings" onclick="switchTab('settings')">设置</div>
       </div>
       <div id="serversView">
         <div class="row">
@@ -91,26 +93,67 @@ pre{background:#0a0c10;border:1px solid var(--line);border-radius:8px;padding:10
           <input id="inbPort" type="number" placeholder="端口" style="width:90px">
           <select id="inbTransport"><option value="tcp">tcp</option><option value="ws">ws</option></select>
           <select id="inbSecurity"><option value="reality">reality</option><option value="tls">tls</option><option value="none">none</option></select>
+          <select id="inbCert" title="tls 用哪张证书"><option value="">证书：默认路径</option></select>
           <button class="pri" onclick="addInbound()">添加入站</button>
         </div>
-        <table><thead><tr><th>名称</th><th>服务器</th><th>协议</th><th>端口</th><th>传输/安全</th><th>状态</th><th></th></tr></thead>
+        <table><thead><tr><th>名称</th><th>服务器</th><th>协议</th><th>端口</th><th>传输/安全</th><th>流量</th><th>状态</th><th></th></tr></thead>
         <tbody id="inbBody"></tbody></table>
       </div>
       <div id="subsView" class="hidden">
         <div class="row">
           <input id="subName" placeholder="订阅名称（如 我的订阅）">
+          <input id="subQuota" type="number" placeholder="流量上限 GB（0=不限）" style="width:170px">
+          <input id="subExpire" type="date" title="到期日">
           <button class="pri" onclick="addSub()">创建订阅</button>
         </div>
         <div id="subChecks" class="row muted"></div>
         <table><thead><tr><th>名称</th><th>订阅链接</th><th>操作</th></tr></thead>
         <tbody id="subBody"></tbody></table>
       </div>
+      <div id="settingsView" class="hidden">
+        <div class="card">
+          <h3>Telegram 通知（服务器上下线 / 证书将过期）</h3>
+          <div class="row"><input id="tgToken" placeholder="bot token" style="width:300px"><input id="tgChat" placeholder="chat id"></div>
+          <div class="row"><button class="pri" onclick="saveSettings()">保存</button><button onclick="testNotify()">发测试消息</button></div>
+        </div>
+        <div class="card">
+          <h3>MCP 接口（给 AI 用）</h3>
+          <p class="muted">POST /mcp，JSON-RPC 2.0，请求头 Authorization: Bearer &lt;token&gt;</p>
+          <pre id="mcpBox" style="white-space:pre-wrap"></pre>
+        </div>
+      </div>
+      <div id="certsView" class="hidden">
+        <table><thead><tr><th>名称</th><th>域名</th><th>来源</th><th>到期</th><th></th></tr></thead>
+        <tbody id="certBody"></tbody></table>
+        <div class="card">
+          <h3>上传证书（PEM）</h3>
+          <div class="row"><input id="certName" placeholder="证书名（入站里引用这个名字）" style="width:220px"></div>
+          <textarea id="certPem" placeholder="-----BEGIN CERTIFICATE-----" style="width:100%;height:70px;background:var(--bg2);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px;font-family:var(--mono);font-size:12px"></textarea>
+          <textarea id="keyPem" placeholder="-----BEGIN PRIVATE KEY-----" style="width:100%;height:70px;margin-top:8px;background:var(--bg2);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px;font-family:var(--mono);font-size:12px"></textarea>
+          <div class="row"><button class="pri" onclick="uploadCert()">上传</button></div>
+        </div>
+        <div class="card">
+          <h3>ACME 自动申请（DNS-01）</h3>
+          <div class="row">
+            <input id="acmeDomain" placeholder="域名 如 tr.example.com">
+            <input id="acmeEmail" placeholder="邮箱">
+            <select id="acmeProv">
+              <option value="cloudflare">Cloudflare</option>
+              <option value="alidns">阿里云 DNS</option>
+              <option value="tencentcloud">腾讯云 DNS</option>
+              <option value="namesilo">Namesilo</option>
+            </select>
+          </div>
+          <textarea id="acmeCreds" placeholder="凭据，每行一条 KEY=VALUE&#10;cloudflare: CLOUDFLARE_DNS_API_TOKEN=xxx&#10;alidns: ALICLOUD_ACCESS_KEY=xxx + ALICLOUD_SECRET_KEY=xxx&#10;tencentcloud: TENCENTCLOUD_SECRET_ID=xxx + TENCENTCLOUD_SECRET_KEY=xxx&#10;namesilo: NAMESILO_API_KEY=xxx" style="width:100%;height:80px;background:var(--bg2);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px;font-family:var(--mono);font-size:12px"></textarea>
+          <div class="row"><button class="pri" onclick="acmeCert()">申请</button><span class="muted">DNS-01，需要该域名的 DNS API 权限</span></div>
+        </div>
+      </div>
       <p class="muted" style="margin:26px 0 40px">MMPanel · Master-Agent Xray panel · 自用</p>
     </div>
   </div>
 </div>
 <script>
-let state={tab:'servers',servers:[],inbounds:[],subs:[]};
+let state={tab:'servers',servers:[],inbounds:[],subs:[],certs:[]};
 const $=s=>document.querySelector(s);
 function toast(msg,ms=4000){let t=document.createElement('div');t.className='toast';t.textContent=msg;document.body.appendChild(t);setTimeout(()=>t.remove(),ms)}
 async function api(path,opt={}){
@@ -127,9 +170,16 @@ async function doLogin(){
   showMain();loadAll();
 }
 async function logout(){await fetch('/api/logout',{method:'POST'});location.reload()}
+async function changePw(){
+  const o=prompt('原密码');if(o===null)return;
+  const n=prompt('新密码（至少 6 位）');if(!n)return;
+  const d=await api('/api/password',{method:'POST',body:JSON.stringify({old:o,new:n})});
+  if(!d.ok){toast(d.error||'修改失败');return}
+  toast('密码已修改，请重新登录');setTimeout(()=>location.reload(),900);
+}
 function switchTab(v){state.tab=v;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('on',t.dataset.v===v));
-  for(const x of ['servers','inbounds','subs'])$('#'+x+'View').classList.toggle('hidden',x!==v);
-  if(v==='inbounds')renderInbounds();if(v==='subs')renderSubs();
+  for(const x of ['servers','inbounds','subs','certs','settings'])$('#'+x+'View').classList.toggle('hidden',x!==v);
+  if(v==='inbounds')renderInbounds();if(v==='subs')renderSubs();if(v==='certs')renderCerts();if(v==='settings')renderSettings();
 }
 async function loadAll(){
   try{
@@ -137,6 +187,7 @@ async function loadAll(){
     state.servers=(await api('/api/servers')).data||[];
     state.inbounds=(await api('/api/inbounds')).data||[];
     state.subs=(await api('/api/subscriptions')).data||[];
+    state.certs=(await api('/api/certs')).data||[];
     renderServers();renderInbounds();renderSubs();
   }catch(e){}
 }
@@ -160,6 +211,7 @@ function renderServers(){
   }
   const sel=$('#inbServer');sel.innerHTML=state.servers.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('');
 }
+function fmtBytes(n){n=+n||0;if(n<1024)return n+'B';const u=['K','M','G','T'];let i=-1;do{n/=1024;i++}while(n>=1024&&i<3);return n.toFixed(1)+u[i]}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 async function addServer(){
   const name=$('#srvName').value.trim(),address=$('#srvAddr').value.trim();
@@ -196,6 +248,7 @@ function renderInbounds(){
     tr.innerHTML=`<td>${esc(i.name)}</td><td>${esc(map[i.server_id]||i.server_id)}</td>
       <td><span class="tag">${esc(i.protocol)}</span></td><td class="mono">${i.port}</td>
       <td class="muted">${esc(i.transport)} / ${esc(i.security)}</td>
+      <td class="mono muted">↑${fmtBytes(i.up)} ↓${fmtBytes(i.down)}</td>
       <td>${i.enabled?'<span class="tag on">启用</span>':'<span class="tag off">停用</span>'}</td>
       <td style="white-space:nowrap"><button onclick="deployInbound(${i.id})">部署</button> <button class="del" onclick="delInbound(${i.id})">删除</button></td>`;
     tb.appendChild(tr);
@@ -204,6 +257,7 @@ function renderInbounds(){
 async function addInbound(){
   const body={server_id:+$('#inbServer').value,name:$('#inbName').value.trim(),protocol:$('#inbProto').value,
     port:+$('#inbPort').value,transport:$('#inbTransport').value,security:$('#inbSecurity').value,params:{}};
+  if(body.security==='tls'&&$('#inbCert').value)body.params.cert_name=$('#inbCert').value;
   if(!body.server_id){toast('先添加服务器');return}
   if(!body.port){toast('请填端口');return}
   const d=await api('/api/inbounds',{method:'POST',body:JSON.stringify(body)});
@@ -226,10 +280,53 @@ function renderSubs(){
   if(checks.innerHTML===''){checks.innerHTML='<span>选择节点：</span>'+state.inbounds.map(i=>`<label><input type="checkbox" value="${i.id}" checked> ${esc(i.name)}</label>`).join(' ')}
 }
 function copyText(t){navigator.clipboard&&navigator.clipboard.writeText(t);toast('已复制')}
+function renderCerts(){
+  const tb=$('#certBody');tb.innerHTML='';
+  for(const c of state.certs){
+    const tr=document.createElement('tr');
+    const exp=c.not_after?new Date(c.not_after*1000).toLocaleDateString():'-';
+    tr.innerHTML=`<td>${esc(c.name)}</td><td class="mono">${esc(c.domain)}</td><td class="muted">${esc(c.source)}</td>
+      <td class="muted">${exp}</td><td><button class="del" onclick="delCert(${c.id})">删除</button></td>`;
+    tb.appendChild(tr);
+  }
+  const sel=$('#inbCert');
+  sel.innerHTML='<option value="">证书：默认路径</option>'+state.certs.map(c=>`<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('');
+}
+async function renderSettings(){
+  const d=await api('/api/settings');
+  $('#tgToken').value=d.tg_bot_token||'';$('#tgChat').value=d.tg_chat_id||'';
+  $('#mcpBox').textContent='endpoint: '+location.origin+'/mcp\ntoken: '+(d.mcp_token||'')+'\n\n工具: overview / list_servers / list_inbounds / create_inbound / deploy_server / deploy_inbound / poll_traffic / list_certs / create_subscription';
+}
+async function saveSettings(){
+  const d=await api('/api/settings',{method:'POST',body:JSON.stringify({tg_bot_token:$('#tgToken').value.trim(),tg_chat_id:$('#tgChat').value.trim()})});
+  toast(d.ok?'已保存':'保存失败');
+}
+async function testNotify(){
+  const d=await api('/api/settings/test-notify',{method:'POST',body:JSON.stringify({})});
+  toast(d.ok?'已发送测试消息':'失败: '+(d.error||''));
+}
+async function delCert(id){if(!confirm('删除该证书？'))return;await api('/api/certs/'+id,{method:'DELETE'});loadAll()}
+async function uploadCert(){
+  const body={name:$('#certName').value.trim(),cert_pem:$('#certPem').value,key_pem:$('#keyPem').value};
+  const d=await api('/api/certs',{method:'POST',body:JSON.stringify(body)});
+  if(!d.ok){toast(d.error||'上传失败');return}
+  $('#certName').value='';$('#certPem').value='';$('#keyPem').value='';toast('证书已保存');loadAll();
+}
+async function acmeCert(){
+  const creds={};
+  for(const line of $('#acmeCreds').value.split(/\n/)){const i=line.indexOf('=');if(i>0)creds[line.slice(0,i).trim()]=line.slice(i+1).trim()}
+  const body={domain:$('#acmeDomain').value.trim(),email:$('#acmeEmail').value.trim(),provider:$('#acmeProv').value,creds};
+  toast('申请中（需要 30 秒~2 分钟）…',2000);
+  const d=await api('/api/certs/acme',{method:'POST',body:JSON.stringify(body)});
+  if(!d.ok){toast(d.error||'申请失败',6000);return}
+  toast('证书已签发');$('#acmeCreds').value='';loadAll();
+}
 async function addSub(){
   const name=$('#subName').value.trim();if(!name){toast('请填订阅名');return}
   const ids=[...document.querySelectorAll('#subChecks input:checked')].map(x=>+x.value);
-  const d=await api('/api/subscriptions',{method:'POST',body:JSON.stringify({name,inbound_ids:ids})});
+  const gb=+$('#subQuota').value||0;
+  const exp=$('#subExpire').value?Math.floor(new Date($('#subExpire').value+'T23:59:59').getTime()/1000):0;
+  const d=await api('/api/subscriptions',{method:'POST',body:JSON.stringify({name,inbound_ids:ids,traffic_limit:gb*1024*1024*1024,expire_at:exp})});
   if(!d.ok){toast(d.error||'失败');return}
   $('#subName').value='';$('#subChecks').innerHTML='';loadAll();
 }

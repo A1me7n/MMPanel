@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -94,22 +95,110 @@ func agentSession(wsURL, cfgPath, svc string) error {
 			Type   string          `json:"type"`
 			ID     string          `json:"id"`
 			Config json.RawMessage `json:"config"`
+			Files  []agentFile     `json:"files"`
 		}
 		if err := c.ReadJSON(&m); err != nil {
 			return err
 		}
 		switch m.Type {
 		case "apply":
-			msg, err := applyConfig(cfgPath, svc, m.Config)
+			msg, err := applyConfig(cfgPath, svc, m.Files, m.Config)
 			_ = c.WriteJSON(map[string]any{"type": "result", "id": m.ID, "ok": err == nil, "msg": msg})
 		case "status":
 			running := isActive(svc)
 			_ = c.WriteJSON(map[string]any{"type": "status", "id": m.ID, "ok": true, "xray_running": running})
+		case "traffic":
+			stats, err := queryTraffic()
+			out := map[string]any{"type": "traffic", "id": m.ID, "ok": err == nil, "traffic": stats}
+			if err != nil {
+				out["msg"] = err.Error()
+			}
+			_ = c.WriteJSON(out)
 		}
 	}
 }
 
-func applyConfig(path, svc string, raw json.RawMessage) (string, error) {
+type agentFile struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+	Mode    string `json:"mode"`
+}
+
+func writeFiles(files []agentFile) error {
+	for _, f := range files {
+		mode := fs.FileMode(0o600)
+		if f.Mode == "644" {
+			mode = 0o644
+		}
+		if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(f.Path, []byte(f.Content), mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// queryTraffic 通过 xray api 查询各入站流量（并清零计数器）
+func queryTraffic() (map[string]map[string]int64, error) {
+	bin, err := exec.LookPath("xray")
+	if err != nil {
+		return nil, errors.New("未找到 xray 可执行文件")
+	}
+	cmd := exec.Command(bin, "api", "statsquery", "--server=127.0.0.1:10085", "-pattern", "inbound>>>", "-reset")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("statsquery 失败: %v", err)
+	}
+	var resp struct {
+		Stat []struct {
+			Name  string `json:"name"`
+			Value any    `json:"value"`
+		} `json:"stat"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil {
+		return nil, err
+	}
+	res := map[string]map[string]int64{}
+	for _, st := range resp.Stat {
+		// name 形如 inbound>>>in-NAME>>>traffic>>>uplink
+		parts := strings.Split(st.Name, ">>>")
+		if len(parts) != 4 || parts[0] != "inbound" {
+			continue
+		}
+		if parts[1] == "api" {
+			continue
+		}
+		name := strings.TrimPrefix(parts[1], "in-")
+		var v int64
+		switch t := st.Value.(type) {
+		case float64:
+			v = int64(t)
+		case string:
+			_, _ = fmt.Sscanf(t, "%d", &v)
+		}
+		m := res[name]
+		if m == nil {
+			m = map[string]int64{"up": 0, "down": 0}
+			res[name] = m
+		}
+		switch parts[3] {
+		case "uplink":
+			m["up"] += v
+		case "downlink":
+			m["down"] += v
+		}
+	}
+	return res, nil
+}
+
+func applyConfig(path, svc string, files []agentFile, raw json.RawMessage) (string, error) {
+	if len(files) > 0 {
+		if err := writeFiles(files); err != nil {
+			return "写入证书文件失败: " + err.Error(), err
+		}
+	}
 	var v any
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return "配置 JSON 解析失败: " + err.Error(), err
