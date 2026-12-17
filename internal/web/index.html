@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MMPanel · Xray 服务器管理与订阅</title>
+<style>
+:root{--bg:#0d0f13;--bg2:#151922;--line:#232a36;--fg:#e6edf3;--fg2:#8b98a9;--acc:#ff8c42;--ok:#3fb950;--bad:#f85149;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+a{color:var(--acc);text-decoration:none}
+.wrap{max-width:1080px;margin:0 auto;padding:0 18px}
+header{border-bottom:1px solid var(--line);padding:14px 0;display:flex;justify-content:space-between;align-items:center}
+.logo{font-weight:700;letter-spacing:1px}
+.logo span{color:var(--acc)}
+button{background:var(--bg2);border:1px solid var(--line);color:var(--fg);border-radius:8px;padding:7px 12px;cursor:pointer;font-size:13px}
+button:hover{border-color:var(--acc)}
+button.pri{background:var(--acc);color:#191106;border-color:var(--acc);font-weight:600}
+button.del{color:var(--bad)}
+input,select{background:var(--bg2);border:1px solid var(--line);color:var(--fg);border-radius:8px;padding:7px 10px;font-size:13px;outline:none}
+input:focus,select:focus{border-color:var(--acc)}
+.stats{display:flex;gap:10px;margin:18px 0;flex-wrap:wrap}
+.stat{background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:10px 16px;font-size:12px;color:var(--fg2)}
+.stat b{display:block;font-size:20px;color:var(--fg);font-family:var(--mono)}
+.tabs{display:flex;gap:8px;margin-bottom:14px}
+.tab{padding:6px 14px;border-radius:999px;border:1px solid var(--line);cursor:pointer;font-size:13px;color:var(--fg2)}
+.tab.on{border-color:var(--acc);color:var(--acc)}
+table{width:100%;border-collapse:collapse;background:var(--bg2);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);font-size:13px;vertical-align:middle}
+th{color:var(--fg2);font-weight:500;font-size:12px}
+tr:last-child td{border-bottom:0}
+.tag{display:inline-block;padding:1px 8px;border-radius:6px;font-size:11px;border:1px solid var(--line);color:var(--fg2)}
+.tag.on{color:var(--ok);border-color:#1f4d2b}
+.tag.off{color:var(--fg2)}
+.mono{font-family:var(--mono);font-size:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
+.card{background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:14px;margin-top:14px}
+h3{margin:0 0 8px;font-size:14px}
+.muted{color:var(--fg2);font-size:12px}
+pre{background:#0a0c10;border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto;font-size:12px;font-family:var(--mono)}
+.toast{position:fixed;bottom:20px;right:20px;background:var(--bg2);border:1px solid var(--acc);border-radius:8px;padding:10px 14px;font-size:13px;max-width:420px;white-space:pre-wrap;z-index:99}
+.login{max-width:340px;margin:12vh auto}
+.login input{width:100%;margin-bottom:10px}
+.hidden{display:none}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="loginView" class="wrap login hidden">
+    <h2>MMPanel <span style="color:var(--acc)">登录</span></h2>
+    <p class="muted">Xray 多服务器管理与订阅系统</p>
+    <input id="u" placeholder="用户名" autocomplete="username">
+    <input id="p" type="password" placeholder="密码" autocomplete="current-password">
+    <button class="pri" style="width:100%" onclick="doLogin()">登录</button>
+    <p id="loginErr" class="muted" style="color:var(--bad)"></p>
+  </div>
+  <div id="mainView" class="hidden">
+    <div class="wrap">
+      <header>
+        <div class="logo">MM<span>Panel</span></div>
+        <div><button onclick="logout()">退出</button></div>
+      </header>
+      <div class="stats" id="stats"></div>
+      <div class="tabs">
+        <div class="tab on" data-v="servers" onclick="switchTab('servers')">服务器</div>
+        <div class="tab" data-v="inbounds" onclick="switchTab('inbounds')">入站</div>
+        <div class="tab" data-v="subs" onclick="switchTab('subs')">订阅</div>
+      </div>
+      <div id="serversView">
+        <div class="row">
+          <input id="srvName" placeholder="服务器名称（如 香港-01）">
+          <input id="srvAddr" placeholder="公网 IP / 域名">
+          <button class="pri" onclick="addServer()">添加服务器</button>
+        </div>
+        <table><thead><tr><th>名称</th><th>地址</th><th>状态</th><th>Xray</th><th>最后在线</th><th></th></tr></thead>
+        <tbody id="srvBody"></tbody></table>
+        <div class="card">
+          <h3>安装命令</h3>
+          <p class="muted">在远程服务器上以 root 执行，自动装 Agent（和 Xray）并连回主控。</p>
+          <pre id="installCmd">点某台服务器的「安装」获取命令</pre>
+        </div>
+      </div>
+      <div id="inboundsView" class="hidden">
+        <div class="row">
+          <select id="inbServer"></select>
+          <input id="inbName" placeholder="名称（可空）" style="width:130px">
+          <select id="inbProto" onchange="protoChanged()">
+            <option value="vless">VLESS</option><option value="vmess">VMess</option>
+            <option value="trojan">Trojan</option><option value="shadowsocks">Shadowsocks</option>
+          </select>
+          <input id="inbPort" type="number" placeholder="端口" style="width:90px">
+          <select id="inbTransport"><option value="tcp">tcp</option><option value="ws">ws</option></select>
+          <select id="inbSecurity"><option value="reality">reality</option><option value="tls">tls</option><option value="none">none</option></select>
+          <button class="pri" onclick="addInbound()">添加入站</button>
+        </div>
+        <table><thead><tr><th>名称</th><th>服务器</th><th>协议</th><th>端口</th><th>传输/安全</th><th>状态</th><th></th></tr></thead>
+        <tbody id="inbBody"></tbody></table>
+      </div>
+      <div id="subsView" class="hidden">
+        <div class="row">
+          <input id="subName" placeholder="订阅名称（如 我的订阅）">
+          <button class="pri" onclick="addSub()">创建订阅</button>
+        </div>
+        <div id="subChecks" class="row muted"></div>
+        <table><thead><tr><th>名称</th><th>订阅链接</th><th>操作</th></tr></thead>
+        <tbody id="subBody"></tbody></table>
+      </div>
+      <p class="muted" style="margin:26px 0 40px">MMPanel · Master-Agent Xray panel · 自用</p>
+    </div>
+  </div>
+</div>
+<script>
+let state={tab:'servers',servers:[],inbounds:[],subs:[]};
+const $=s=>document.querySelector(s);
+function toast(msg,ms=4000){let t=document.createElement('div');t.className='toast';t.textContent=msg;document.body.appendChild(t);setTimeout(()=>t.remove(),ms)}
+async function api(path,opt={}){
+  const r=await fetch(path,Object.assign({headers:{'Content-Type':'application/json'}},opt));
+  if(r.status===401){showLogin();throw new Error('401')}
+  return r.json();
+}
+function showLogin(){$('#loginView').classList.remove('hidden');$('#mainView').classList.add('hidden')}
+function showMain(){$('#loginView').classList.add('hidden');$('#mainView').classList.remove('hidden')}
+async function doLogin(){
+  const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:$('#u').value,password:$('#p').value})});
+  const d=await r.json();
+  if(!r.ok){$('#loginErr').textContent=d.error||'登录失败';return}
+  showMain();loadAll();
+}
+async function logout(){await fetch('/api/logout',{method:'POST'});location.reload()}
+function switchTab(v){state.tab=v;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('on',t.dataset.v===v));
+  for(const x of ['servers','inbounds','subs'])$('#'+x+'View').classList.toggle('hidden',x!==v);
+  if(v==='inbounds')renderInbounds();if(v==='subs')renderSubs();
+}
+async function loadAll(){
+  try{
+    const ov=await api('/api/overview');renderStats(ov);
+    state.servers=(await api('/api/servers')).data||[];
+    state.inbounds=(await api('/api/inbounds')).data||[];
+    state.subs=(await api('/api/subscriptions')).data||[];
+    renderServers();renderInbounds();renderSubs();
+  }catch(e){}
+}
+function renderStats(ov){
+  $('#stats').innerHTML=`<div class="stat">服务器<b>${ov.servers}</b></div><div class="stat">在线<b>${ov.online}</b></div>
+  <div class="stat">入站<b>${ov.inbounds}</b></div><div class="stat">订阅<b>${ov.subscriptions}</b></div>`;
+}
+function renderServers(){
+  const tb=$('#srvBody');tb.innerHTML='';
+  for(const s of state.servers){
+    const tr=document.createElement('tr');
+    tr.innerHTML=`<td>${esc(s.name)}</td><td class="mono">${esc(s.address||'-')}</td>
+      <td><span class="tag ${s.status==='online'?'on':'off'}">${s.status}</span></td>
+      <td>${s.xray_running?'✅':'—'}</td><td class="muted">${s.last_seen?new Date(s.last_seen*1000).toLocaleString():'-'}</td>
+      <td style="white-space:nowrap">
+        <button onclick="installCmd(${s.id})">安装</button>
+        <button onclick="deployServer(${s.id})">部署</button>
+        <button class="del" onclick="delServer(${s.id})">删除</button>
+      </td>`;
+    tb.appendChild(tr);
+  }
+  const sel=$('#inbServer');sel.innerHTML=state.servers.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('');
+}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+async function addServer(){
+  const name=$('#srvName').value.trim(),address=$('#srvAddr').value.trim();
+  if(!name){toast('请填名称');return}
+  const d=await api('/api/servers',{method:'POST',body:JSON.stringify({name,address})});
+  if(!d.ok){toast(d.error||'失败');return}
+  $('#srvName').value='';$('#srvAddr').value='';loadAll();
+}
+async function delServer(id){if(!confirm('删除该服务器及其入站？'))return;await api('/api/servers/'+id,{method:'DELETE'});loadAll()}
+async function installCmd(id){
+  const d=await api('/api/servers/'+id+'/install');
+  $('#installCmd').textContent=d.command||JSON.stringify(d);
+  navigator.clipboard&&navigator.clipboard.writeText(d.command||'').catch(()=>{});
+  toast('已复制到剪贴板');
+}
+async function deployServer(id){
+  toast('部署中…',1500);
+  const d=await api('/api/servers/'+id+'/deploy',{method:'POST'});
+  toast(d.ok?'✅ 部署成功\n'+(d.message||''):'❌ '+(d.error||'部署失败'),5000);
+  loadAll();
+}
+function protoChanged(){
+  const p=$('#inbProto').value;
+  if(p==='vless'){$('#inbSecurity').value='reality'}
+  else if(p==='vmess'){$('#inbSecurity').value='tls'}
+  else if(p==='trojan'){$('#inbSecurity').value='tls'}
+  else {$('#inbSecurity').value='none'}
+}
+function renderInbounds(){
+  const map={};state.servers.forEach(s=>map[s.id]=s.name);
+  const tb=$('#inbBody');tb.innerHTML='';
+  for(const i of state.inbounds){
+    const tr=document.createElement('tr');
+    tr.innerHTML=`<td>${esc(i.name)}</td><td>${esc(map[i.server_id]||i.server_id)}</td>
+      <td><span class="tag">${esc(i.protocol)}</span></td><td class="mono">${i.port}</td>
+      <td class="muted">${esc(i.transport)} / ${esc(i.security)}</td>
+      <td>${i.enabled?'<span class="tag on">启用</span>':'<span class="tag off">停用</span>'}</td>
+      <td style="white-space:nowrap"><button onclick="deployInbound(${i.id})">部署</button> <button class="del" onclick="delInbound(${i.id})">删除</button></td>`;
+    tb.appendChild(tr);
+  }
+}
+async function addInbound(){
+  const body={server_id:+$('#inbServer').value,name:$('#inbName').value.trim(),protocol:$('#inbProto').value,
+    port:+$('#inbPort').value,transport:$('#inbTransport').value,security:$('#inbSecurity').value,params:{}};
+  if(!body.server_id){toast('先添加服务器');return}
+  if(!body.port){toast('请填端口');return}
+  const d=await api('/api/inbounds',{method:'POST',body:JSON.stringify(body)});
+  if(!d.ok){toast(d.error||'失败');return}
+  $('#inbName').value='';$('#inbPort').value='';loadAll();
+}
+async function delInbound(id){if(!confirm('删除该入站？'))return;await api('/api/inbounds/'+id,{method:'DELETE'});loadAll()}
+async function deployInbound(id){toast('部署中…',1500);const d=await api('/api/inbounds/'+id+'/deploy',{method:'POST'});
+  toast(d.ok?'✅ 部署成功\n'+(d.message||''):'❌ '+(d.error||''),5000);loadAll()}
+function renderSubs(){
+  const tb=$('#subBody');tb.innerHTML='';
+  for(const s of state.subs){
+    const url=location.origin+'/sub/'+s.token;
+    const tr=document.createElement('tr');
+    tr.innerHTML=`<td>${esc(s.name)}</td><td class="mono"><a href="${url}" target="_blank">${url}</a></td>
+      <td style="white-space:nowrap"><button onclick="copyText('${url}')">复制</button> <button class="del" onclick="delSub(${s.id})">删除</button></td>`;
+    tb.appendChild(tr);
+  }
+  const checks=$('#subChecks');
+  if(checks.innerHTML===''){checks.innerHTML='<span>选择节点：</span>'+state.inbounds.map(i=>`<label><input type="checkbox" value="${i.id}" checked> ${esc(i.name)}</label>`).join(' ')}
+}
+function copyText(t){navigator.clipboard&&navigator.clipboard.writeText(t);toast('已复制')}
+async function addSub(){
+  const name=$('#subName').value.trim();if(!name){toast('请填订阅名');return}
+  const ids=[...document.querySelectorAll('#subChecks input:checked')].map(x=>+x.value);
+  const d=await api('/api/subscriptions',{method:'POST',body:JSON.stringify({name,inbound_ids:ids})});
+  if(!d.ok){toast(d.error||'失败');return}
+  $('#subName').value='';$('#subChecks').innerHTML='';loadAll();
+}
+async function delSub(id){if(!confirm('删除订阅？'))return;await api('/api/subscriptions/'+id,{method:'DELETE'});loadAll()}
+(async function init(){
+  try{
+    const r=await fetch('/api/overview');
+    if(r.ok){showMain();loadAll()}else{showLogin()}
+  }catch(e){showLogin()}
+})();
+</script>
+</body>
+</html>

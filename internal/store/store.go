@@ -1,0 +1,414 @@
+package store
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+	_ "modernc.org/sqlite"
+)
+
+type Store struct{ db *sql.DB }
+
+type Server struct {
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Address     string `json:"address"`
+	Token       string `json:"token"`
+	Status      string `json:"status"` // online / offline
+	AgentVer    string `json:"agent_version"`
+	XrayRunning bool   `json:"xray_running"`
+	LastSeen    int64  `json:"last_seen"`
+	CreatedAt   int64  `json:"created_at"`
+}
+
+type Inbound struct {
+	ID        int64  `json:"id"`
+	ServerID  int64  `json:"server_id"`
+	Name      string `json:"name"`
+	Protocol  string `json:"protocol"`  // vless / vmess / trojan / shadowsocks
+	Port      int    `json:"port"`
+	Transport string `json:"transport"` // tcp / ws
+	Security  string `json:"security"`  // none / tls / reality
+	Params    string `json:"params"`    // JSON blob
+	Enabled   bool   `json:"enabled"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+type Subscription struct {
+	ID           int64   `json:"id"`
+	Name         string  `json:"name"`
+	Token        string  `json:"token"`
+	InboundIDs   string  `json:"inbound_ids"` // JSON []
+	TrafficLimit int64   `json:"traffic_limit"`
+	ExpireAt     int64   `json:"expire_at"`
+	CreatedAt    int64   `json:"created_at"`
+	Used         int64   `json:"used"`
+}
+
+const schema = `
+PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS admins (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY,
+  admin_id INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS servers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  address TEXT NOT NULL DEFAULT '',
+  token TEXT UNIQUE NOT NULL,
+  status TEXT NOT NULL DEFAULT 'offline',
+  agent_version TEXT NOT NULL DEFAULT '',
+  xray_running INTEGER NOT NULL DEFAULT 0,
+  last_seen INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS inbounds (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  server_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  protocol TEXT NOT NULL,
+  port INTEGER NOT NULL,
+  transport TEXT NOT NULL DEFAULT 'tcp',
+  security TEXT NOT NULL DEFAULT 'none',
+  params TEXT NOT NULL DEFAULT '{}',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  token TEXT UNIQUE NOT NULL,
+  inbound_ids TEXT NOT NULL DEFAULT '[]',
+  traffic_limit INTEGER NOT NULL DEFAULT 0,
+  expire_at INTEGER NOT NULL DEFAULT 0,
+  used INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+`
+
+func Open(path string) (*Store, error) {
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db}
+	if _, err := db.Exec(schema); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func randHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// EnsureAdmin 首次启动创建管理员，返回随机密码（仅首次）
+func (s *Store) EnsureAdmin(user string) (string, error) {
+	var n int
+	_ = s.db.QueryRow("SELECT count(*) FROM admins").Scan(&n)
+	if n > 0 {
+		return "", nil
+	}
+	pw := randHex(6)
+	h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
+	if err != nil {
+		return "", err
+	}
+	_, err = s.db.Exec("INSERT INTO admins(username,password_hash,created_at) VALUES(?,?,?)",
+		user, string(h), time.Now().Unix())
+	return pw, err
+}
+
+func (s *Store) CheckLogin(user, pw string) (int64, bool) {
+	var id int64
+	var hash string
+	if err := s.db.QueryRow("SELECT id,password_hash FROM admins WHERE username=?", user).Scan(&id, &hash); err != nil {
+		return 0, false
+	}
+	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)) != nil {
+		return 0, false
+	}
+	return id, true
+}
+
+func (s *Store) CreateSession(adminID int64) (string, error) {
+	t := randHex(24)
+	_, err := s.db.Exec("INSERT INTO sessions(token,admin_id,expires_at) VALUES(?,?,?)",
+		t, adminID, time.Now().Add(7*24*time.Hour).Unix())
+	return t, err
+}
+
+func (s *Store) CheckSession(t string) (int64, bool) {
+	var id, exp int64
+	if err := s.db.QueryRow("SELECT admin_id,expires_at FROM sessions WHERE token=?", t).Scan(&id, &exp); err != nil {
+		return 0, false
+	}
+	if exp < time.Now().Unix() {
+		return 0, false
+	}
+	return id, true
+}
+
+func (s *Store) DeleteSession(t string) { _, _ = s.db.Exec("DELETE FROM sessions WHERE token=?", t) }
+
+// ---------- Servers ----------
+
+func (s *Store) ListServers() ([]Server, error) {
+	rows, err := s.db.Query("SELECT id,name,address,token,status,agent_version,xray_running,last_seen,created_at FROM servers ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Server
+	for rows.Next() {
+		var x Server
+		var run int
+		if err := rows.Scan(&x.ID, &x.Name, &x.Address, &x.Token, &x.Status, &x.AgentVer, &run, &x.LastSeen, &x.CreatedAt); err != nil {
+			return nil, err
+		}
+		x.XrayRunning = run == 1
+		out = append(out, x)
+	}
+	return out, nil
+}
+
+func (s *Store) GetServer(id int64) (*Server, error) {
+	var x Server
+	var run int
+	err := s.db.QueryRow("SELECT id,name,address,token,status,agent_version,xray_running,last_seen,created_at FROM servers WHERE id=?", id).
+		Scan(&x.ID, &x.Name, &x.Address, &x.Token, &x.Status, &x.AgentVer, &run, &x.LastSeen, &x.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	x.XrayRunning = run == 1
+	return &x, nil
+}
+
+func (s *Store) ServerByToken(tok string) (*Server, error) {
+	var x Server
+	var run int
+	err := s.db.QueryRow("SELECT id,name,address,token,status,agent_version,xray_running,last_seen,created_at FROM servers WHERE token=?", tok).
+		Scan(&x.ID, &x.Name, &x.Address, &x.Token, &x.Status, &x.AgentVer, &run, &x.LastSeen, &x.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	x.XrayRunning = run == 1
+	return &x, nil
+}
+
+func (s *Store) CreateServer(name, address string) (*Server, error) {
+	t := randHex(16)
+	now := time.Now().Unix()
+	res, err := s.db.Exec("INSERT INTO servers(name,address,token,created_at) VALUES(?,?,?,?)", name, address, t, now)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	return &Server{ID: id, Name: name, Address: address, Token: t, Status: "offline", CreatedAt: now}, nil
+}
+
+func (s *Store) UpdateServer(id int64, name, address string) error {
+	_, err := s.db.Exec("UPDATE servers SET name=?,address=? WHERE id=?", name, address, id)
+	return err
+}
+
+func (s *Store) DeleteServer(id int64) error {
+	_, _ = s.db.Exec("DELETE FROM inbounds WHERE server_id=?", id)
+	_, err := s.db.Exec("DELETE FROM servers WHERE id=?", id)
+	return err
+}
+
+func (s *Store) RotateToken(id int64) (string, error) {
+	t := randHex(16)
+	_, err := s.db.Exec("UPDATE servers SET token=? WHERE id=?", t, id)
+	return t, err
+}
+
+func (s *Store) MarkServer(id int64, online bool, agentVer string, xray bool) {
+	st := "offline"
+	if online {
+		st = "online"
+	}
+	run := 0
+	if xray {
+		run = 1
+	}
+	if agentVer != "" {
+		_, _ = s.db.Exec("UPDATE servers SET status=?,agent_version=?,xray_running=?,last_seen=? WHERE id=?",
+			st, agentVer, run, time.Now().Unix(), id)
+	} else {
+		_, _ = s.db.Exec("UPDATE servers SET status=?,xray_running=?,last_seen=? WHERE id=?", st, run, time.Now().Unix(), id)
+	}
+}
+
+func (s *Store) TouchServer(id int64) {
+	_, _ = s.db.Exec("UPDATE servers SET last_seen=? WHERE id=?", time.Now().Unix(), id)
+}
+
+// ---------- Inbounds ----------
+
+func (s *Store) ListInbounds(serverID int64) ([]Inbound, error) {
+	q := "SELECT id,server_id,name,protocol,port,transport,security,params,enabled,created_at FROM inbounds"
+	args := []any{}
+	if serverID > 0 {
+		q += " WHERE server_id=?"
+		args = append(args, serverID)
+	}
+	q += " ORDER BY id"
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Inbound
+	for rows.Next() {
+		var x Inbound
+		var en int
+		if err := rows.Scan(&x.ID, &x.ServerID, &x.Name, &x.Protocol, &x.Port, &x.Transport, &x.Security, &x.Params, &en, &x.CreatedAt); err != nil {
+			return nil, err
+		}
+		x.Enabled = en == 1
+		out = append(out, x)
+	}
+	return out, nil
+}
+
+func (s *Store) GetInbound(id int64) (*Inbound, error) {
+	var x Inbound
+	var en int
+	err := s.db.QueryRow("SELECT id,server_id,name,protocol,port,transport,security,params,enabled,created_at FROM inbounds WHERE id=?", id).
+		Scan(&x.ID, &x.ServerID, &x.Name, &x.Protocol, &x.Port, &x.Transport, &x.Security, &x.Params, &en, &x.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	x.Enabled = en == 1
+	return &x, nil
+}
+
+func (s *Store) CreateInbound(x *Inbound) (*Inbound, error) {
+	if x.Params == "" {
+		x.Params = "{}"
+	}
+	x.CreatedAt = time.Now().Unix()
+	if !x.Enabled {
+		// 调用方默认 true；这里只在 false 且显式传入时保持 false
+	}
+	res, err := s.db.Exec(`INSERT INTO inbounds(server_id,name,protocol,port,transport,security,params,enabled,created_at)
+		VALUES(?,?,?,?,?,?,?,?,?)`, x.ServerID, x.Name, x.Protocol, x.Port, x.Transport, x.Security, x.Params, boolInt(x.Enabled), x.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	x.ID, _ = res.LastInsertId()
+	return x, nil
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func (s *Store) UpdateInbound(x *Inbound) error {
+	_, err := s.db.Exec(`UPDATE inbounds SET name=?,protocol=?,port=?,transport=?,security=?,params=?,enabled=? WHERE id=?`,
+		x.Name, x.Protocol, x.Port, x.Transport, x.Security, x.Params, boolInt(x.Enabled), x.ID)
+	return err
+}
+
+func (s *Store) DeleteInbound(id int64) error {
+	_, err := s.db.Exec("DELETE FROM inbounds WHERE id=?", id)
+	return err
+}
+
+// ---------- Subscriptions ----------
+
+func (s *Store) ListSubs() ([]Subscription, error) {
+	rows, err := s.db.Query("SELECT id,name,token,inbound_ids,traffic_limit,expire_at,used,created_at FROM subscriptions ORDER BY id DESC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Subscription
+	for rows.Next() {
+		var x Subscription
+		if err := rows.Scan(&x.ID, &x.Name, &x.Token, &x.InboundIDs, &x.TrafficLimit, &x.ExpireAt, &x.Used, &x.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, nil
+}
+
+func (s *Store) SubByToken(token string) (*Subscription, error) {
+	var x Subscription
+	err := s.db.QueryRow("SELECT id,name,token,inbound_ids,traffic_limit,expire_at,used,created_at FROM subscriptions WHERE token=?", token).
+		Scan(&x.ID, &x.Name, &x.Token, &x.InboundIDs, &x.TrafficLimit, &x.ExpireAt, &x.Used, &x.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &x, nil
+}
+
+func (s *Store) CreateSub(name string, ids []int64) (*Subscription, error) {
+	b, _ := json.Marshal(ids)
+	tok := randHex(12)
+	res, err := s.db.Exec("INSERT INTO subscriptions(name,token,inbound_ids,created_at) VALUES(?,?,?,?)",
+		name, tok, string(b), time.Now().Unix())
+	if err != nil {
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	return &Subscription{ID: id, Name: name, Token: tok, InboundIDs: string(b)}, nil
+}
+
+func (s *Store) UpdateSub(x *Subscription) error {
+	_, err := s.db.Exec("UPDATE subscriptions SET name=?,inbound_ids=?,traffic_limit=?,expire_at=? WHERE id=?",
+		x.Name, x.InboundIDs, x.TrafficLimit, x.ExpireAt, x.ID)
+	return err
+}
+
+func (s *Store) DeleteSub(id int64) error {
+	_, err := s.db.Exec("DELETE FROM subscriptions WHERE id=?", id)
+	return err
+}
+
+func (s *Store) CountAll() (servers, inbounds, subs int) {
+	_ = s.db.QueryRow("SELECT count(*) FROM servers").Scan(&servers)
+	_ = s.db.QueryRow("SELECT count(*) FROM inbounds").Scan(&inbounds)
+	_ = s.db.QueryRow("SELECT count(*) FROM subscriptions").Scan(&subs)
+	return
+}
+
+func (s *Store) DB() *sql.DB { return s.db }
+
+var _ = fmt.Sprintf
+var _ = strings.TrimSpace

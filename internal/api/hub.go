@@ -1,0 +1,142 @@
+package api
+
+import (
+	"encoding/json"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// ---- 主控 ⇄ Agent 消息 ----
+
+type msgIn struct {
+	Type        string          `json:"type"` // hello / result / status
+	ID          string          `json:"id"`
+	Version     string          `json:"version"`
+	OK          bool            `json:"ok"`
+	Msg         string          `json:"msg"`
+	XrayRunning bool            `json:"xray_running"`
+	Raw         json.RawMessage `json:"-"`
+}
+
+type msgOut struct {
+	Type   string `json:"type"` // apply / status
+	ID     string `json:"id"`
+	Config any    `json:"config,omitempty"`
+}
+
+type agentConn struct {
+	srvID   int64
+	conn    *websocket.Conn
+	writeMu sync.Mutex
+	mu      sync.Mutex
+	pending map[string]chan msgIn
+	ver     string
+	xrayOn  bool
+}
+
+func (a *agentConn) write(v any) error {
+	a.writeMu.Lock()
+	defer a.writeMu.Unlock()
+	_ = a.conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+	return a.conn.WriteJSON(v)
+}
+
+func (a *agentConn) sendStatus() (msgIn, error) {
+	id := randID()
+	ch := make(chan msgIn, 1)
+	a.mu.Lock()
+	a.pending[id] = ch
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.pending, id)
+		a.mu.Unlock()
+	}()
+	if err := a.write(msgOut{Type: "status", ID: id}); err != nil {
+		return msgIn{}, err
+	}
+	select {
+	case r := <-ch:
+		return r, nil
+	case <-time.After(15 * time.Second):
+		return msgIn{}, errTimeout
+	}
+}
+
+func (a *agentConn) apply(config any) (msgIn, error) {
+	id := randID()
+	ch := make(chan msgIn, 1)
+	a.mu.Lock()
+	a.pending[id] = ch
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.pending, id)
+		a.mu.Unlock()
+	}()
+	if err := a.write(msgOut{Type: "apply", ID: id, Config: config}); err != nil {
+		return msgIn{}, err
+	}
+	select {
+	case r := <-ch:
+		return r, nil
+	case <-time.After(60 * time.Second):
+		return msgIn{}, errTimeout
+	}
+}
+
+func (a *agentConn) dispatch(m msgIn) {
+	a.mu.Lock()
+	ch := a.pending[m.ID]
+	a.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- m:
+		default:
+		}
+	}
+}
+
+// Hub 管理所有在线 Agent 连接
+type Hub struct {
+	mu    sync.Mutex
+	conns map[int64]*agentConn
+}
+
+func NewHub() *Hub { return &Hub{conns: map[int64]*agentConn{}} }
+
+func (h *Hub) Set(c *agentConn) {
+	h.mu.Lock()
+	old := h.conns[c.srvID]
+	h.conns[c.srvID] = c
+	h.mu.Unlock()
+	if old != nil && old != c {
+		_ = old.conn.Close()
+	}
+}
+
+func (h *Hub) Del(srvID int64, c *agentConn) {
+	h.mu.Lock()
+	if cur, ok := h.conns[srvID]; ok && cur == c {
+		delete(h.conns, srvID)
+	}
+	h.mu.Unlock()
+}
+
+func (h *Hub) Get(srvID int64) *agentConn {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.conns[srvID]
+}
+
+func (h *Hub) OnlineIDs() map[int64]bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	m := make(map[int64]bool, len(h.conns))
+	for id := range h.conns {
+		m[id] = true
+	}
+	return m
+}

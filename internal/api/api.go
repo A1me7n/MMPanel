@@ -1,0 +1,672 @@
+package api
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"golang.org/x/crypto/curve25519"
+
+	"mmpanel/internal/store"
+	"mmpanel/internal/sub"
+	"mmpanel/internal/xray"
+)
+
+type API struct {
+	st   *store.Store
+	hub  *Hub
+	mux  *http.ServeMux
+	up   websocket.Upgrader
+	addr string
+}
+
+var errTimeout = errors.New("等待 Agent 响应超时")
+
+func randID() string {
+	b := make([]byte, 4)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func New(st *store.Store) *API {
+	a := &API{st: st, hub: NewHub(), mux: http.NewServeMux()}
+	a.up = websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+	a.routes()
+	return a
+}
+
+func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) { a.mux.ServeHTTP(w, r) }
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, code int, msg string) {
+	w.WriteHeader(code)
+	writeJSON(w, map[string]any{"ok": false, "error": msg})
+}
+
+func (a *API) auth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tok := ""
+		if c, err := r.Cookie("mmp_s"); err == nil {
+			tok = c.Value
+		}
+		if tok == "" {
+			h := r.Header.Get("Authorization")
+			if strings.HasPrefix(h, "Bearer ") {
+				tok = strings.TrimPrefix(h, "Bearer ")
+			}
+		}
+		if _, ok := a.st.CheckSession(tok); !ok {
+			writeErr(w, http.StatusUnauthorized, "未登录")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (a *API) routes() {
+	m := a.mux
+	m.HandleFunc("POST /api/login", a.hLogin)
+	m.HandleFunc("POST /api/logout", a.hLogout)
+	m.HandleFunc("GET /api/me", a.auth(a.hMe))
+	m.HandleFunc("GET /api/overview", a.auth(a.hOverview))
+
+	m.HandleFunc("GET /api/servers", a.auth(a.hListServers))
+	m.HandleFunc("POST /api/servers", a.auth(a.hCreateServer))
+	m.HandleFunc("PUT /api/servers/{id}", a.auth(a.hUpdateServer))
+	m.HandleFunc("DELETE /api/servers/{id}", a.auth(a.hDeleteServer))
+	m.HandleFunc("POST /api/servers/{id}/token", a.auth(a.hRotateToken))
+	m.HandleFunc("GET /api/servers/{id}/install", a.auth(a.hInstallCmd))
+	m.HandleFunc("POST /api/servers/{id}/deploy", a.auth(a.hDeployServer))
+	m.HandleFunc("GET /api/servers/{id}/config", a.auth(a.hServerConfig))
+
+	m.HandleFunc("GET /api/inbounds", a.auth(a.hListInbounds))
+	m.HandleFunc("POST /api/inbounds", a.auth(a.hCreateInbound))
+	m.HandleFunc("PUT /api/inbounds/{id}", a.auth(a.hUpdateInbound))
+	m.HandleFunc("DELETE /api/inbounds/{id}", a.auth(a.hDeleteInbound))
+	m.HandleFunc("POST /api/inbounds/{id}/deploy", a.auth(a.hDeployInbound))
+
+	m.HandleFunc("GET /api/subscriptions", a.auth(a.hListSubs))
+	m.HandleFunc("POST /api/subscriptions", a.auth(a.hCreateSub))
+	m.HandleFunc("PUT /api/subscriptions/{id}", a.auth(a.hUpdateSub))
+	m.HandleFunc("DELETE /api/subscriptions/{id}", a.auth(a.hDeleteSub))
+
+	m.HandleFunc("GET /sub/{token}", a.hSub)
+
+	m.HandleFunc("GET /agent/ws", a.hAgentWS)
+	m.HandleFunc("GET /agent.sh", a.hAgentSh)
+	m.HandleFunc("GET /bin/mmpanel", a.hBin)
+
+	m.HandleFunc("/", a.hStatic)
+}
+
+func idParam(r *http.Request) int64 {
+	v, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	return v
+}
+
+// ---------------- 认证 ----------------
+
+func (a *API) hLogin(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Username, Password string }
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	id, ok := a.st.CheckLogin(req.Username, req.Password)
+	if !ok {
+		writeErr(w, 401, "用户名或密码错误")
+		return
+	}
+	tok, _ := a.st.CreateSession(id)
+	http.SetCookie(w, &http.Cookie{Name: "mmp_s", Value: tok, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 7 * 86400})
+	writeJSON(w, map[string]any{"ok": true, "username": req.Username})
+}
+
+func (a *API) hLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie("mmp_s"); err == nil {
+		a.st.DeleteSession(c.Value)
+	}
+	http.SetCookie(w, &http.Cookie{Name: "mmp_s", Value: "", Path: "/", MaxAge: -1})
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (a *API) hMe(w http.ResponseWriter, r *http.Request) { writeJSON(w, map[string]any{"ok": true}) }
+
+func (a *API) hOverview(w http.ResponseWriter, r *http.Request) {
+	srv, inb, sb := a.st.CountAll()
+	online := len(a.hub.OnlineIDs())
+	writeJSON(w, map[string]any{"ok": true, "servers": srv, "inbounds": inb, "subscriptions": sb, "online": online})
+}
+
+// ---------------- Servers ----------------
+
+func (a *API) hListServers(w http.ResponseWriter, r *http.Request) {
+	list, err := a.st.ListServers()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	online := a.hub.OnlineIDs()
+	for i := range list {
+		if online[list[i].ID] {
+			list[i].Status = "online"
+		} else {
+			list[i].Status = "offline"
+		}
+	}
+	writeJSON(w, map[string]any{"ok": true, "data": list})
+}
+
+func (a *API) hCreateServer(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Name, Address string }
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if strings.TrimSpace(req.Name) == "" {
+		writeErr(w, 400, "名称不能为空")
+		return
+	}
+	s, err := a.st.CreateServer(strings.TrimSpace(req.Name), strings.TrimSpace(req.Address))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "data": s})
+}
+
+func (a *API) hUpdateServer(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Name, Address string }
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := a.st.UpdateServer(idParam(r), req.Name, req.Address); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (a *API) hDeleteServer(w http.ResponseWriter, r *http.Request) {
+	_ = a.st.DeleteServer(idParam(r))
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (a *API) hRotateToken(w http.ResponseWriter, r *http.Request) {
+	t, err := a.st.RotateToken(idParam(r))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "token": t})
+}
+
+func (a *API) masterURL(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host
+}
+
+func (a *API) hInstallCmd(w http.ResponseWriter, r *http.Request) {
+	s, err := a.st.GetServer(idParam(r))
+	if err != nil || s == nil {
+		writeErr(w, 404, "服务器不存在")
+		return
+	}
+	base := a.masterURL(r)
+	cmd := fmt.Sprintf("curl -fsSL %s/agent.sh | sudo bash -s -- --master %s --token %s", base, base, s.Token)
+	writeJSON(w, map[string]any{"ok": true, "command": cmd, "token": s.Token})
+}
+
+// buildSpec 把数据库中的入站转成 xray.InboundSpec
+func buildSpec(in store.Inbound) xray.InboundSpec {
+	s := xray.InboundSpec{
+		Name: in.Name, Protocol: in.Protocol, Port: in.Port, Transport: in.Transport, Security: in.Security,
+	}
+	_ = json.Unmarshal([]byte(in.Params), &s)
+	return s
+}
+
+func (a *API) serverConfig(serverID int64) (map[string]any, error) {
+	list, err := a.st.ListInbounds(serverID)
+	if err != nil {
+		return nil, err
+	}
+	var specs []xray.InboundSpec
+	for _, in := range list {
+		if in.Enabled {
+			specs = append(specs, buildSpec(in))
+		}
+	}
+	return xray.BuildConfig(specs), nil
+}
+
+func (a *API) deployServer(serverID int64) (string, error) {
+	cfg, err := a.serverConfig(serverID)
+	if err != nil {
+		return "", err
+	}
+	c := a.hub.Get(serverID)
+	if c == nil {
+		return "", errors.New("该服务器不在线（Agent 未连接）")
+	}
+	r, err := c.apply(cfg)
+	if err != nil {
+		return "", err
+	}
+	if !r.OK {
+		return r.Msg, errors.New("Agent 执行失败: " + r.Msg)
+	}
+	return r.Msg, nil
+}
+
+func (a *API) hDeployServer(w http.ResponseWriter, r *http.Request) {
+	id := idParam(r)
+	msg, err := a.deployServer(id)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "message": msg})
+}
+
+func (a *API) hServerConfig(w http.ResponseWriter, r *http.Request) {
+	cfg, err := a.serverConfig(idParam(r))
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "config": cfg})
+}
+
+// ---------------- Inbounds ----------------
+
+func (a *API) hListInbounds(w http.ResponseWriter, r *http.Request) {
+	var sid int64
+	if v := r.URL.Query().Get("server_id"); v != "" {
+		sid, _ = strconv.ParseInt(v, 10, 64)
+	}
+	list, err := a.st.ListInbounds(sid)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "data": list})
+}
+
+type inboundReq struct {
+	ServerID  int64          `json:"server_id"`
+	Name      string         `json:"name"`
+	Protocol  string         `json:"protocol"`
+	Port      int            `json:"port"`
+	Transport string         `json:"transport"`
+	Security  string         `json:"security"`
+	Params    map[string]any `json:"params"`
+	Enabled   *bool          `json:"enabled"`
+}
+
+// fillDefaults 按协议/传输/安全层补全参数
+func fillDefaults(req *inboundReq) map[string]any {
+	p := req.Params
+	if p == nil {
+		p = map[string]any{}
+	}
+	str := func(k string) string {
+		if v, ok := p[k].(string); ok {
+			return v
+		}
+		return ""
+	}
+	set := func(k, v string) {
+		if str(k) == "" {
+			p[k] = v
+		}
+	}
+	switch req.Protocol {
+	case "vless":
+		set("uuid", xray.NewUUID())
+		if req.Security == "reality" {
+			set("flow", "xtls-rprx-vision")
+			set("server_name", "www.microsoft.com")
+			set("sni", "www.microsoft.com")
+			set("target", "www.microsoft.com:443")
+			if str("private_key") == "" || str("public_key") == "" {
+				priv, pub := realityKeys()
+				p["private_key"] = priv
+				p["public_key"] = pub
+			}
+			set("short_id", xray.RandomShortID())
+		}
+	case "vmess":
+		set("uuid", xray.NewUUID())
+	case "trojan":
+		set("password", xray.RandomPassword())
+		if req.Security == "" || req.Security == "none" {
+			req.Security = "tls"
+		}
+	case "shadowsocks":
+		if str("method") == "" {
+			p["method"] = "2022-blake3-aes-128-gcm"
+		}
+		if str("password") == "" {
+			p["password"] = xray.RandomPassword()
+		}
+	}
+	return p
+}
+
+func realityKeys() (priv, pub string) {
+	var key [32]byte
+	_, _ = rand.Read(key[:])
+	p, err := curve25519.X25519(key[:], curve25519.Basepoint)
+	if err != nil {
+		return "", ""
+	}
+	return b64(key[:]), b64(p)
+}
+
+func b64(b []byte) string {
+	const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	_ = chars
+	return base64Raw(b)
+}
+
+func (a *API) hCreateInbound(w http.ResponseWriter, r *http.Request) {
+	var req inboundReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	if req.ServerID == 0 || req.Port == 0 || req.Protocol == "" {
+		writeErr(w, 400, "缺少必填字段（server_id / protocol / port）")
+		return
+	}
+	if req.Name == "" {
+		req.Name = fmt.Sprintf("%s-%d", req.Protocol, req.Port)
+	}
+	if req.Transport == "" {
+		req.Transport = "tcp"
+	}
+	if req.Security == "" {
+		req.Security = "none"
+	}
+	p := fillDefaults(&req)
+	pb, _ := json.Marshal(p)
+	x := &store.Inbound{ServerID: req.ServerID, Name: req.Name, Protocol: req.Protocol, Port: req.Port,
+		Transport: req.Transport, Security: req.Security, Params: string(pb), Enabled: true}
+	if _, err := a.st.CreateInbound(x); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "data": x})
+}
+
+func (a *API) hUpdateInbound(w http.ResponseWriter, r *http.Request) {
+	cur, err := a.st.GetInbound(idParam(r))
+	if err != nil || cur == nil {
+		writeErr(w, 404, "入站不存在")
+		return
+	}
+	var req inboundReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	if req.Name != "" {
+		cur.Name = req.Name
+	}
+	if req.Port != 0 {
+		cur.Port = req.Port
+	}
+	if req.Transport != "" {
+		cur.Transport = req.Transport
+	}
+	if req.Security != "" {
+		cur.Security = req.Security
+	}
+	if req.Enabled != nil {
+		cur.Enabled = *req.Enabled
+	}
+	if req.Params != nil {
+		b, _ := json.Marshal(req.Params)
+		cur.Params = string(b)
+	}
+	if err := a.st.UpdateInbound(cur); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "data": cur})
+}
+
+func (a *API) hDeleteInbound(w http.ResponseWriter, r *http.Request) {
+	_ = a.st.DeleteInbound(idParam(r))
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (a *API) hDeployInbound(w http.ResponseWriter, r *http.Request) {
+	in, err := a.st.GetInbound(idParam(r))
+	if err != nil || in == nil {
+		writeErr(w, 404, "入站不存在")
+		return
+	}
+	msg, err := a.deployServer(in.ServerID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "message": msg})
+}
+
+// ---------------- Subscriptions ----------------
+
+func (a *API) hListSubs(w http.ResponseWriter, r *http.Request) {
+	list, err := a.st.ListSubs()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "data": list})
+}
+
+func (a *API) hCreateSub(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name       string  `json:"name"`
+		InboundIDs []int64 `json:"inbound_ids"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if strings.TrimSpace(req.Name) == "" {
+		writeErr(w, 400, "名称不能为空")
+		return
+	}
+	s, err := a.st.CreateSub(strings.TrimSpace(req.Name), req.InboundIDs)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "data": s})
+}
+
+func (a *API) hUpdateSub(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name         string  `json:"name"`
+		InboundIDs   []int64 `json:"inbound_ids"`
+		TrafficLimit int64   `json:"traffic_limit"`
+		ExpireAt     int64   `json:"expire_at"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	id := idParam(r)
+	list, _ := a.st.ListSubs()
+	var cur *store.Subscription
+	for i := range list {
+		if list[i].ID == id {
+			cur = &list[i]
+		}
+	}
+	if cur == nil {
+		writeErr(w, 404, "订阅不存在")
+		return
+	}
+	if req.Name != "" {
+		cur.Name = req.Name
+	}
+	if req.InboundIDs != nil {
+		b, _ := json.Marshal(req.InboundIDs)
+		cur.InboundIDs = string(b)
+	}
+	cur.TrafficLimit = req.TrafficLimit
+	cur.ExpireAt = req.ExpireAt
+	if err := a.st.UpdateSub(cur); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "data": cur})
+}
+
+func (a *API) hDeleteSub(w http.ResponseWriter, r *http.Request) {
+	_ = a.st.DeleteSub(idParam(r))
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+// subEntries 根据订阅构建节点列表
+func (a *API) subEntries(sb *store.Subscription) ([]sub.Entry, error) {
+	var ids []int64
+	_ = json.Unmarshal([]byte(sb.InboundIDs), &ids)
+	all, err := a.st.ListInbounds(0)
+	if err != nil {
+		return nil, err
+	}
+	want := map[int64]bool{}
+	for _, id := range ids {
+		want[id] = true
+	}
+	var out []sub.Entry
+	for _, in := range all {
+		if !in.Enabled {
+			continue
+		}
+		if len(ids) > 0 && !want[in.ID] {
+			continue
+		}
+		srv, err := a.st.GetServer(in.ServerID)
+		if err != nil || srv == nil {
+			continue
+		}
+		addr := srv.Address
+		if addr == "" {
+			addr = "YOUR_SERVER_IP"
+		}
+		out = append(out, sub.Entry{Spec: buildSpec(in), Addr: addr, Label: in.Name})
+	}
+	return out, nil
+}
+
+func (a *API) hSub(w http.ResponseWriter, r *http.Request) {
+	tok := r.PathValue("token")
+	sb, err := a.st.SubByToken(tok)
+	if err != nil || sb == nil {
+		http.Error(w, "subscription not found", http.StatusNotFound)
+		return
+	}
+	entries, err := a.subEntries(sb)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	format := strings.ToLower(r.URL.Query().Get("format"))
+	if format == "" {
+		ua := strings.ToLower(r.Header.Get("User-Agent"))
+		switch {
+		case strings.Contains(ua, "sing-box"):
+			format = "singbox"
+		case strings.Contains(ua, "clash"), strings.Contains(ua, "mihomo"), strings.Contains(ua, "meta"):
+			format = "clash"
+		default:
+			format = "v2ray"
+		}
+	}
+	switch format {
+	case "clash", "mihomo", "yaml":
+		w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
+		_, _ = w.Write(sub.Clash(entries, sb.Name))
+	case "singbox", "sing-box":
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(sub.SingBox(entries, sb.Name))
+	default:
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write(sub.V2Ray(entries))
+	}
+	w.Header().Set("Subscription-Userinfo", fmt.Sprintf("upload=0; download=%d; total=%d", sb.Used, sb.TrafficLimit))
+}
+
+// ---------------- Agent ----------------
+
+func (a *API) hAgentWS(w http.ResponseWriter, r *http.Request) {
+	tok := r.URL.Query().Get("token")
+	if tok == "" {
+		tok = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	}
+	srv, err := a.st.ServerByToken(tok)
+	if err != nil || srv == nil {
+		writeErr(w, 401, "无效的服务器 token")
+		return
+	}
+	conn, err := a.up.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	ac := &agentConn{srvID: srv.ID, conn: conn, pending: map[string]chan msgIn{}}
+	a.hub.Set(ac)
+	a.st.MarkServer(srv.ID, true, "", false)
+	defer func() {
+		a.hub.Del(srv.ID, ac)
+		a.st.MarkServer(srv.ID, false, "", false)
+		_ = conn.Close()
+	}()
+
+	for {
+		var m msgIn
+		if err := conn.ReadJSON(&m); err != nil {
+			return
+		}
+		switch m.Type {
+		case "hello":
+			a.st.MarkServer(srv.ID, true, m.Version, false)
+		case "status":
+			a.st.MarkServer(srv.ID, true, "", m.XrayRunning)
+			ac.dispatch(m)
+		case "result":
+			a.st.MarkServer(srv.ID, true, "", m.OK)
+			ac.dispatch(m)
+		}
+	}
+}
+
+func (a *API) hAgentSh(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+	_, _ = w.Write([]byte(agentSh))
+}
+
+func (a *API) hBin(w http.ResponseWriter, r *http.Request) {
+	exe, err := os.Executable()
+	if err != nil {
+		http.Error(w, "no binary", 500)
+		return
+	}
+	http.ServeFile(w, r, exe)
+}
+
+func (a *API) hStatic(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/agent") || strings.HasPrefix(r.URL.Path, "/sub/") {
+		http.NotFound(w, r)
+		return
+	}
+	serveWeb(w, r)
+}
+
+var _ = time.Now

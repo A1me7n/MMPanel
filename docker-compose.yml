@@ -1,0 +1,14 @@
+services:
+  mmpanel:
+    build: .
+    container_name: mmpanel
+    restart: unless-stopped
+    network_mode: host          # 面板需要直连远程 Agent 的 WS，host 最省心
+    environment:
+      - TZ=Asia/Shanghai
+    volumes:
+      - ./data:/app/data
+    command: ["-port", "12889", "-data", "/app/data", "-admin", "admin"]
+
+# 构建：docker compose up -d --build
+# 说明：主控本身不需要 GPU；Xray 跑在各节点服务器上（由 Agent 管理）。
