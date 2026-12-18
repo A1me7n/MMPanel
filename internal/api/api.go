@@ -520,8 +520,12 @@ func fillDefaults(req *inboundReq) map[string]any {
 		set("target", "172.19.0.2/32")
 	case "vless":
 		set("uuid", xray.NewUUID())
+		if req.Transport == "" || req.Transport == "tcp" || req.Transport == "raw" {
+			if req.Security == "reality" || req.Security == "tls" {
+				set("flow", "xtls-rprx-vision")
+			}
+		}
 		if req.Security == "reality" {
-			set("flow", "xtls-rprx-vision")
 			set("server_name", "www.microsoft.com")
 			set("sni", "www.microsoft.com")
 			set("target", "www.microsoft.com:443")
