@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"time"
@@ -360,6 +361,22 @@ type agentFile struct {
 	Mode    string `json:"mode"`
 }
 
+// chownToService 把文件交给 xray 服务用户（官方安装包的服务以 User=xray 运行）
+func chownToService(path string) {
+	u, err := user.Lookup("xray")
+	if err != nil {
+		return
+	}
+	var uid, gid int
+	if _, err := fmt.Sscanf(u.Uid, "%d", &uid); err != nil {
+		return
+	}
+	if _, err := fmt.Sscanf(u.Gid, "%d", &gid); err != nil {
+		return
+	}
+	_ = os.Chown(path, uid, gid)
+}
+
 func writeFiles(files []agentFile) error {
 	for _, f := range files {
 		mode := fs.FileMode(0o600)
@@ -372,6 +389,7 @@ func writeFiles(files []agentFile) error {
 		if err := os.WriteFile(f.Path, []byte(f.Content), mode); err != nil {
 			return err
 		}
+		chownToService(f.Path)
 	}
 	return nil
 }
@@ -579,6 +597,7 @@ func applyConfig(path, svc, sbPath, sbSvc string, files []agentFile, raw json.Ra
 	if err := os.WriteFile(path, out, 0o600); err != nil {
 		return err.Error(), err
 	}
+	chownToService(path)
 	// 可选：校验配置
 	if bin, err := exec.LookPath("xray"); err == nil {
 		test := exec.Command(bin, "run", "-test", "-c", path)
