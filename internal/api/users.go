@@ -182,7 +182,7 @@ func (a *API) hUserSub(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	writeSub(w, r, entries, u.Name, u.Used, u.TrafficLimit, u.ExpireAt)
+	a.writeSub(w, r, entries, u.Name, u.Used, u.TrafficLimit, u.ExpireAt)
 }
 
 // enforceUsers 到期/超额的自动停用，并下发变更
@@ -207,7 +207,7 @@ func (a *API) enforceUsers() {
 			continue
 		}
 		_ = a.st.DisableUser(u.ID)
-		a.tgNotify("⛔ MMPanel: 用户「" + u.Name + "」" + reason + "，已自动停用")
+		a.notify("⛔ MMPanel: 用户「" + u.Name + "」" + reason + "，已自动停用")
 		a.deployUserInbounds(u)
 	}
 }

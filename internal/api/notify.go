@@ -35,6 +35,8 @@ func (a *API) hGetSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true,
 		"tg_bot_token": a.st.GetSetting("tg_bot_token"),
 		"tg_chat_id":   a.st.GetSetting("tg_chat_id"),
+		"webhook_url":  a.st.GetSetting("webhook_url"),
+		"totp_enabled": a.totpEnabled(),
 		"mcp_token":    a.mcpToken(),
 		"tls_cert_name": a.st.GetSetting("tls_cert_name"),
 	})
@@ -44,6 +46,7 @@ func (a *API) hSetSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TgBotToken  string `json:"tg_bot_token"`
 		TgChatID    string `json:"tg_chat_id"`
+		WebhookURL  string `json:"webhook_url"`
 		TLSCertName string `json:"tls_cert_name"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -56,6 +59,7 @@ func (a *API) hSetSettings(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.TgChatID) != "" {
 		_ = a.st.SetSetting("tg_chat_id", strings.TrimSpace(req.TgChatID))
 	}
+	_ = a.st.SetSetting("webhook_url", strings.TrimSpace(req.WebhookURL))
 	_ = a.st.SetSetting("tls_cert_name", strings.TrimSpace(req.TLSCertName))
 	writeJSON(w, map[string]any{"ok": true})
 }

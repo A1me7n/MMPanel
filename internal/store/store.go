@@ -132,6 +132,21 @@ CREATE TABLE IF NOT EXISTS user_inbounds (
   inbound_id INTEGER NOT NULL,
   PRIMARY KEY (user_id, inbound_id)
 );
+CREATE TABLE IF NOT EXISTS templates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS traffic_daily (
+  date TEXT NOT NULL,
+  server_id INTEGER NOT NULL,
+  inbound TEXT NOT NULL DEFAULT '',
+  user TEXT NOT NULL DEFAULT '',
+  up INTEGER NOT NULL DEFAULT 0,
+  down INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (date, server_id, inbound, user)
+);
 CREATE TABLE IF NOT EXISTS acme_meta (
   cert_name TEXT PRIMARY KEY,
   domain TEXT NOT NULL DEFAULT '',
@@ -708,6 +723,138 @@ func (s *Store) UpsertCert(c *Cert) error {
 func (s *Store) DeleteCert(id int64) error {
 	_, err := s.db.Exec("DELETE FROM certs WHERE id=?", id)
 	return err
+}
+
+// ---------- 订阅模板 ----------
+
+type Template struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Content   string `json:"content"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+func (s *Store) ListTemplates() ([]Template, error) {
+	rows, err := s.db.Query("SELECT id,name,content,created_at FROM templates ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Template
+	for rows.Next() {
+		var t Template
+		if err := rows.Scan(&t.ID, &t.Name, &t.Content, &t.CreatedAt); err == nil {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) GetTemplate(id int64) (*Template, error) {
+	var t Template
+	err := s.db.QueryRow("SELECT id,name,content,created_at FROM templates WHERE id=?", id).
+		Scan(&t.ID, &t.Name, &t.Content, &t.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+func (s *Store) SaveTemplate(t *Template) error {
+	if t.ID == 0 {
+		if t.CreatedAt == 0 {
+			t.CreatedAt = time.Now().Unix()
+		}
+		res, err := s.db.Exec("INSERT INTO templates(name,content,created_at) VALUES(?,?,?)", t.Name, t.Content, t.CreatedAt)
+		if err != nil {
+			return err
+		}
+		t.ID, _ = res.LastInsertId()
+		return nil
+	}
+	_, err := s.db.Exec("UPDATE templates SET name=?, content=? WHERE id=?", t.Name, t.Content, t.ID)
+	return err
+}
+
+func (s *Store) DeleteTemplate(id int64) error {
+	_, err := s.db.Exec("DELETE FROM templates WHERE id=?", id)
+	return err
+}
+
+// ---------- 流量日账 ----------
+
+type DailyTotal struct {
+	Date string `json:"date"`
+	Up   int64  `json:"up"`
+	Down int64  `json:"down"`
+}
+
+type TrafficRank struct {
+	Name string `json:"name"`
+	Up   int64  `json:"up"`
+	Down int64  `json:"down"`
+}
+
+func (s *Store) AddDailyTraffic(date string, serverID int64, inbound, user string, up, down int64) error {
+	_, err := s.db.Exec(`INSERT INTO traffic_daily(date,server_id,inbound,user,up,down) VALUES(?,?,?,?,?,?)
+		ON CONFLICT(date,server_id,inbound,user) DO UPDATE SET up=up+excluded.up, down=down+excluded.down`,
+		date, serverID, inbound, user, up, down)
+	return err
+}
+
+func (s *Store) DailyTotals(days int) ([]DailyTotal, error) {
+	cutoff := time.Now().AddDate(0, 0, -days).Format("2006-01-02")
+	rows, err := s.db.Query(`SELECT date, SUM(up), SUM(down) FROM traffic_daily
+		WHERE date >= ? GROUP BY date ORDER BY date`, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DailyTotal
+	for rows.Next() {
+		var d DailyTotal
+		if err := rows.Scan(&d.Date, &d.Up, &d.Down); err == nil {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+// TrafficByUser 近 days 天按用户汇总
+func (s *Store) TrafficByUser(days int, limit int) ([]TrafficRank, error) {
+	cutoff := time.Now().AddDate(0, 0, -days).Format("2006-01-02")
+	rows, err := s.db.Query(`SELECT user, SUM(up), SUM(down) FROM traffic_daily
+		WHERE user != '' AND date >= ? GROUP BY user ORDER BY SUM(up)+SUM(down) DESC LIMIT ?`, cutoff, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TrafficRank
+	for rows.Next() {
+		var r TrafficRank
+		if err := rows.Scan(&r.Name, &r.Up, &r.Down); err == nil {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) TrafficByInbound(days int, limit int) ([]TrafficRank, error) {
+	cutoff := time.Now().AddDate(0, 0, -days).Format("2006-01-02")
+	rows, err := s.db.Query(`SELECT inbound, SUM(up), SUM(down) FROM traffic_daily
+		WHERE inbound != '' AND date >= ? GROUP BY inbound ORDER BY SUM(up)+SUM(down) DESC LIMIT ?`, cutoff, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TrafficRank
+	for rows.Next() {
+		var r TrafficRank
+		if err := rows.Scan(&r.Name, &r.Up, &r.Down); err == nil {
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }
 
 // ---------- ACME meta ----------

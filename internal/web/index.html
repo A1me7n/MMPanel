@@ -51,6 +51,7 @@ pre{background:#0a0c10;border:1px solid var(--line);border-radius:8px;padding:10
     <p class="muted">Xray 多服务器管理与订阅系统</p>
     <input id="u" placeholder="用户名" autocomplete="username">
     <input id="p" type="password" placeholder="密码" autocomplete="current-password">
+    <input id="c" placeholder="两步验证码（开启 2FA 后填）" autocomplete="one-time-code">
     <button class="pri" style="width:100%" onclick="doLogin()">登录</button>
     <p id="loginErr" class="muted" style="color:var(--bad)"></p>
   </div>
@@ -66,6 +67,9 @@ pre{background:#0a0c10;border:1px solid var(--line);border-radius:8px;padding:10
         <div class="tab" data-v="inbounds" onclick="switchTab('inbounds')">入站</div>
         <div class="tab" data-v="subs" onclick="switchTab('subs')">订阅</div>
         <div class="tab" data-v="users" onclick="switchTab('users')">用户</div>
+        <div class="tab" data-v="traffic" onclick="switchTab('traffic')">流量</div>
+        <div class="tab" data-v="templates" onclick="switchTab('templates')">模板</div>
+        <div class="tab" data-v="logs" onclick="switchTab('logs')">日志</div>
         <div class="tab" data-v="certs" onclick="switchTab('certs')">证书</div>
         <div class="tab" data-v="settings" onclick="switchTab('settings')">设置</div>
       </div>
@@ -113,6 +117,32 @@ pre{background:#0a0c10;border:1px solid var(--line);border-radius:8px;padding:10
         <table><thead><tr><th>名称</th><th>订阅链接</th><th>操作</th></tr></thead>
         <tbody id="subBody"></tbody></table>
       </div>
+      <div id="templatesView" class="hidden">
+        <div class="row"><input id="tplName" placeholder="模板名" style="width:200px"><button class="pri" onclick="saveTpl()">保存模板</button>
+          <button onclick="newTpl()">新建</button><span class="muted">Clash 订阅会用当前「使用中」的模板渲染</span></div>
+        <div class="row" id="tplList"></div>
+        <textarea id="tplBody" style="width:100%;height:320px;background:var(--bg2);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px;font-family:var(--mono);font-size:12px" placeholder="Clash 模板 YAML，占位符：{{proxies}} / {{proxy-groups}} / {{rules}} / {{name}}"></textarea>
+        <pre id="tplHint" class="muted" style="white-space:pre-wrap;font-size:11px">示例：
+mixed-port: 7890
+mode: rule
+proxies:
+{{proxies}}
+proxy-groups:
+{{proxy-groups}}
+rules:
+{{rules}}</pre>
+      </div>
+      <div id="logsView" class="hidden">
+        <div class="row"><button class="pri" onclick="loadLogs()">刷新</button><button onclick="location.href='/api/logs?lines=2000'" >下载 2000 行</button></div>
+        <pre id="logBox" style="max-height:600px;overflow:auto;white-space:pre-wrap"></pre>
+      </div>
+      <div id="trafficView" class="hidden">
+        <div class="row"><select id="trDays" onchange="renderTraffic()"><option value="7">近 7 天</option><option value="30" selected>近 30 天</option><option value="90">近 90 天</option></select>
+          <span class="muted" id="trSummary"></span></div>
+        <div class="card"><h3>每日流量</h3><div id="trChart" style="display:flex;align-items:flex-end;gap:3px;height:160px"></div><div class="muted" id="trAxis" style="display:flex;justify-content:space-between;margin-top:4px"></div></div>
+        <div class="card"><h3>用户排行</h3><table><thead><tr><th>用户</th><th>上行</th><th>下行</th><th>合计</th></tr></thead><tbody id="trUsers"></tbody></table></div>
+        <div class="card"><h3>入站排行</h3><table><thead><tr><th>入站</th><th>上行</th><th>下行</th><th>合计</th></tr></thead><tbody id="trInb"></tbody></table></div>
+      </div>
       <div id="usersView" class="hidden">
         <div class="row">
           <input id="usrName" placeholder="用户名（字母/数字/-/_）" style="width:180px">
@@ -129,6 +159,20 @@ pre{background:#0a0c10;border:1px solid var(--line);border-radius:8px;padding:10
           <h3>Telegram 通知（服务器上下线 / 证书将过期）</h3>
           <div class="row"><input id="tgToken" placeholder="bot token" style="width:300px"><input id="tgChat" placeholder="chat id"></div>
           <div class="row"><button class="pri" onclick="saveSettings()">保存</button><button onclick="testNotify()">发测试消息</button></div>
+        </div>
+        <div class="card">
+          <h3>Webhook 通知</h3>
+          <div class="row"><input id="whUrl" placeholder="https://...  POST JSON {text}" style="width:340px"><button class="pri" onclick="saveWebhook()">保存</button></div>
+        </div>
+        <div class="card">
+          <h3>两步验证（TOTP）</h3>
+          <div id="totpBox" class="muted"></div>
+          <div class="row"><input id="totpCode" placeholder="6 位验证码" style="width:160px"><button class="pri" onclick="totpAction()">提交</button></div>
+        </div>
+        <div class="card">
+          <h3>备份 / 恢复</h3>
+          <div class="row"><button class="pri" onclick="location.href='/api/backup/download'">下载数据库备份</button>
+            <input type="file" id="restoreFile" accept=".db"><button class="del" onclick="restoreDb()">上传并恢复（会重启）</button></div>
         </div>
         <div class="card">
           <h3>HTTPS（自带 TLS）</h3>
@@ -183,9 +227,9 @@ async function api(path,opt={}){
 function showLogin(){$('#loginView').classList.remove('hidden');$('#mainView').classList.add('hidden')}
 function showMain(){$('#loginView').classList.add('hidden');$('#mainView').classList.remove('hidden')}
 async function doLogin(){
-  const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:$('#u').value,password:$('#p').value})});
+  const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:$('#u').value,password:$('#p').value,code:$('#c').value})});
   const d=await r.json();
-  if(!r.ok){$('#loginErr').textContent=d.error||'登录失败';return}
+  if(!r.ok||d.need_2fa){$('#loginErr').textContent=d.error||'登录失败';return}
   showMain();loadAll();
 }
 async function logout(){await fetch('/api/logout',{method:'POST'});location.reload()}
@@ -197,8 +241,8 @@ async function changePw(){
   toast('密码已修改，请重新登录');setTimeout(()=>location.reload(),900);
 }
 function switchTab(v){state.tab=v;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('on',t.dataset.v===v));
-  for(const x of ['servers','inbounds','subs','certs','settings','users'])$('#'+x+'View').classList.toggle('hidden',x!==v);
-  if(v==='inbounds')renderInbounds();if(v==='subs')renderSubs();if(v==='certs')renderCerts();if(v==='settings')renderSettings();if(v==='users')renderUsers();
+  for(const x of ['servers','inbounds','subs','certs','settings','users','traffic','templates','logs'])$('#'+x+'View').classList.toggle('hidden',x!==v);
+  if(v==='inbounds')renderInbounds();if(v==='subs')renderSubs();if(v==='certs')renderCerts();if(v==='settings')renderSettings();if(v==='users')renderUsers();if(v==='traffic')renderTraffic();if(v==='templates')renderTpl();if(v==='logs')loadLogs();
 }
 async function loadAll(){
   try{
@@ -315,6 +359,33 @@ function renderCerts(){
   const sel=$('#inbCert');
   sel.innerHTML='<option value="">证书：默认路径</option>'+state.certs.map(c=>`<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('');
 }
+let tpls=[];let tplActive='';
+async function renderTpl(){
+  const d=await api('/api/templates');tpls=d.data||[];tplActive=d.active||'';
+  $('#tplList').innerHTML=tpls.map(t=>`<span class="tab ${String(t.id)===tplActive?'on':''}" onclick="editTpl(${t.id})">${esc(t.name)}${String(t.id)===tplActive?' ★':''}</span>`).join('')+(tplActive?'<button onclick="unsetTpl()">取消默认模板</button>':'');
+  if(tpls.length&&!$('#tplBody').value)editTpl(tpls[0].id);
+}
+function editTpl(id){const t=tpls.find(x=>x.id===id);if(!t)return;$('#tplName').value=t.name;$('#tplBody').value=t.content;tpls._cur=id;}
+function newTpl(){$('#tplName').value='';$('#tplBody').value='mixed-port: 7890\nmode: rule\nlog-level: info\nproxies:\n{{proxies}}\nproxy-groups:\n{{proxy-groups}}\nrules:\n{{rules}}\n';tpls._cur=0;}
+async function saveTpl(){
+  const d=await api('/api/templates',{method:'POST',body:JSON.stringify({id:tpls._cur||0,name:$('#tplName').value.trim(),content:$('#tplBody').value,active:true})});
+  if(!d.ok){toast(d.error||'保存失败');return}
+  toast('已保存并设为默认');tpls._cur=d.data.id;$('#tplBody').value='';renderTpl();
+}
+async function unsetTpl(){const d=await api('/api/templates',{method:'POST',body:JSON.stringify({id:tpls._cur||0,name:$('#tplName').value||'x',content:$('#tplBody').value||'x',active:false})});toast('已保存（未设为默认）');renderTpl();}
+async function loadLogs(){const d=await api('/api/logs?lines=300');$('#logBox').textContent=(d.lines||[]).join('\n')}
+async function renderTraffic(){
+  const days=$('#trDays').value;
+  const d=await api('/api/traffic/daily?days='+days);
+  const t=d.totals||[];const max=Math.max(1,...t.map(x=>x.up+x.down));
+  let up=0,down=0;t.forEach(x=>{up+=x.up;down+=x.down});
+  $('#trSummary').textContent='合计 ↑'+fmtBytes(up)+' ↓'+fmtBytes(down);
+  $('#trChart').innerHTML=t.length?t.map(x=>{const v=x.up+x.down;const h=Math.max(2,Math.round(v/max*150));
+    return `<div title="${x.date} ↑${fmtBytes(x.up)} ↓${fmtBytes(x.down)}" style="flex:1;background:var(--acc);height:${h}px;border-radius:2px 2px 0 0;opacity:.85"></div>`}).join(''):'<span class="muted">暂无数据</span>';
+  $('#trAxis').innerHTML=t.length?`<span>${t[0].date}</span><span>${t[t.length-1].date}</span>`:'';
+  const rows=(arr,tb)=>{$(tb).innerHTML=(arr||[]).map(x=>`<tr><td>${esc(x.name)}</td><td class="mono">${fmtBytes(x.up)}</td><td class="mono">${fmtBytes(x.down)}</td><td class="mono">${fmtBytes(x.up+x.down)}</td></tr>`).join('')||'<tr><td class="muted" colspan=4>暂无</td></tr>'};
+  rows(d.users,'#trUsers');rows(d.inbounds,'#trInb');
+}
 function renderUsers(){
   const tb=$('#usrBody');tb.innerHTML='';
   for(const u of state.users){
@@ -344,12 +415,31 @@ async function delUser(id){if(!confirm('删除该用户？'))return;await api('/
 async function deployUser(id){const d=await api('/api/users/'+id+'/deploy',{method:'POST',body:JSON.stringify({})});toast(d.ok?'✅ '+(d.message||'已下发'):'❌ '+(d.error||''));}
 async function renderSettings(){
   const d=await api('/api/settings');
-  $('#tgToken').value=d.tg_bot_token||'';$('#tgChat').value=d.tg_chat_id||'';$('#tlsCert').value=d.tls_cert_name||'';
+  $('#tgToken').value=d.tg_bot_token||'';$('#tgChat').value=d.tg_chat_id||'';$('#tlsCert').value=d.tls_cert_name||'';$('#whUrl').value=d.webhook_url||'';loadSettings2();
   $('#mcpBox').textContent='endpoint: '+location.origin+'/mcp\ntoken: '+(d.mcp_token||'')+'\n\n工具: overview / list_servers / list_inbounds / create_inbound / deploy_server / deploy_inbound / poll_traffic / list_certs / create_subscription';
 }
 async function saveSettings(){
   const d=await api('/api/settings',{method:'POST',body:JSON.stringify({tg_bot_token:$('#tgToken').value.trim(),tg_chat_id:$('#tgChat').value.trim()})});
   toast(d.ok?'已保存':'保存失败');
+}
+let totpEnabled=false;
+async function saveWebhook(){const r=await api('/api/settings',{method:'POST',body:JSON.stringify({webhook_url:$('#whUrl').value.trim()})});toast(r.ok?'已保存':'失败')}
+async function totpAction(){
+  const code=$('#totpCode').value.trim();
+  if(totpEnabled){const d=await api('/api/2fa/disable',{method:'POST',body:JSON.stringify({code})});toast(d.ok?'已关闭 2FA':'失败: '+(d.error||''));}
+  else{const s=await api('/api/2fa/setup',{method:'POST',body:JSON.stringify({})});window._totpSecret=s.secret;toast('把密钥加到认证器: '+s.secret, 20000);$('#totpBox').textContent='密钥: '+s.secret+'  填 6 位码后提交启用';return;}
+  loadSettings2();
+}
+async function loadSettings2(){
+  const d=await api('/api/settings');totpEnabled=!!d.totp_enabled;
+  $('#totpBox').textContent=totpEnabled?'已启用（提交验证码可关闭）':'未启用（点提交先拿密钥，再加到认证器，然后填码启用）';
+}
+async function restoreDb(){
+  const f=$('#restoreFile').files[0];if(!f){toast('先选文件');return}
+  if(!confirm('会用上传的数据库替换现有数据并重启面板，确定？'))return;
+  const buf=await f.arrayBuffer();
+  const r=await fetch('/api/backup/restore',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:buf});
+  const d=await r.json();toast(d.ok?'已恢复，稍后刷新':'失败: '+(d.error||''));setTimeout(()=>location.reload(),2500);
 }
 async function saveTLS(){const r=await api('/api/settings',{method:'POST',body:JSON.stringify({tls_cert_name:$('#tlsCert').value.trim()})});toast(r.ok?'已保存，重启 mmpanel 服务后生效':'保存失败')}
 async function testNotify(){

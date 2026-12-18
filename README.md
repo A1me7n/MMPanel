@@ -6,7 +6,7 @@
 > 纯 Go 单二进制（主控和 Agent 同一个程序），SQLite 存储，前端内嵌。
 > 不依赖 Docker / Node / PostgreSQL。
 
-## 功能（v0.4 已实现）
+## 功能（v0.5 已实现）
 
 - **Master-Agent 架构**：Agent 通过 WebSocket 连回主控（自动重连），主控下发 Xray 配置、Agent 落盘 + 校验 + 重启
 - **服务器管理**：添加/删除/改地址、轮换 token、一键安装命令（curl 一条命令装 Agent）
@@ -28,6 +28,12 @@
 - **订阅 6 种格式**：Clash/mihomo/stash、V2Ray(base64)、sing-box、Surge、Loon、QuantumultX；按 `?format=` 或 UA 自动识别（Surge/Loon/Quantumult/stash 都认）；Surge/Loon/QX 三种按公开语法生成，**还没用真实客户端验证过**
 - **订阅过期/超额拦截**：`/sub/<token>` 命中过期或超额返回 403
 - **ACME 自动续期**：每天检查 `source=acme` 证书，到期前 15 天内自动重签并下发到引用它的服务器（凭据存本地 sqlite `acme_meta` 表）
+- **流量日账**：按天按用户/入站落库（`traffic_daily`），「流量」页看近 7/30/90 天柱状图 + 用户/入站排行
+- **订阅模板**：Clash 模板 YAML 存库，占位符 `{{proxies}}`/`{{proxy-groups}}`/`{{rules}}`/`{{name}}`，可设为默认；「模板」页编辑
+- **日志**：读 journald 的 mmpanel 日志（最近 N 行 / 下载 2000 行）
+- **备份/恢复**：`GET /api/backup/download`（`VACUUM INTO` 导出一致的 SQLite 快照），`POST /api/backup/restore` 上传后替换并自动重启
+- **Webhook 通知**：除 TG 外，可填 webhook URL（POST JSON，含 text/content/msgtype）
+- **TOTP 两步验证**：`/api/2fa/setup → enable → 登录带 code`；设置页可用
 - **HTTPS**：设置页填 `tls_cert_name` → 重启主控即用该证书起 TLS（每次握手实时从证书库读，续期自动生效）；也可以走 Cloudflare Tunnel
 
 ## 快速开始（主控）
@@ -116,7 +122,13 @@ internal/web/index.html   单页前端（go:embed）
 - [x] 更多协议：Hysteria2 / AnyTLS（sing-box）+ WireGuard（内核 wg-quick）；**Snell / Mieru / Miu 没做**（Snell 闭源分发、Mieru 有自己的客户端配置体系、Miu 是原产品自研协议）
 - [ ] 模板系统（V2 ACL4SSR → V3 mihomo）、12+ 客户端格式
 - [ ] 节点测速、限速器、端口转发 / 反向隧道 / XHTTP
-- [ ] 通知补充：SMTP/webhook、WebDAV/S3 备份
+- [x] Webhook 通知
+- [x] 备份/恢复（下载/上传）
+- [x] 流量日账 + 仪表盘图
+- [x] 订阅模板（Clash）
+- [x] TOTP 两步验证
+- [x] 日志查看
+- [ ] SMTP 通知 / S3 备份
 - [ ] 过期/超额自动停用订阅
 
 ## HTTPS（当前是明文 HTTP）
@@ -128,7 +140,11 @@ internal/web/index.html   单页前端（go:embed）
 
 保存即生效（DNS 记录会自动建）。这样登录 cookie 才走 HTTPS。也可以自己在 nginx 上做 443 反代。
 
-## 已知限制（v0.4）
+## 已知限制（v0.5）
+
+- sing-box 核心的入站（hysteria2/anytls）与 WireGuard **没有流量计数** → 「流量日账」和用户配额只看 xray 入站
+- 订阅模板只支持 Clash 格式（其它格式还是内置生成）
+- 没有套餐/周期体系、没有节点库、没有转发链/负载均衡/反隧道（自用暂时不做）
 
 - 流量统计只覆盖 xray 核心的入站（sing-box 官方 release 没有编译 v2ray_api，WireGuard 走内核没有计数）
 - WireGuard 只支持单 peer（多 peer 需要每个 peer 一个客户端公钥，目前接口没开放）

@@ -22,11 +22,12 @@ import (
 )
 
 type API struct {
-	st   *store.Store
-	hub  *Hub
-	mux  *http.ServeMux
-	up   websocket.Upgrader
-	addr string
+	st     *store.Store
+	hub    *Hub
+	mux    *http.ServeMux
+	up     websocket.Upgrader
+	addr   string
+	dbPath string
 }
 
 var errTimeout = errors.New("等待 Agent 响应超时")
@@ -37,14 +38,29 @@ func randID() string {
 	return hex.EncodeToString(b)
 }
 
-func New(st *store.Store) *API {
-	a := &API{st: st, hub: NewHub(), mux: http.NewServeMux()}
+func New(st *store.Store, dbPath string) *API {
+	a := &API{st: st, hub: NewHub(), mux: http.NewServeMux(), dbPath: dbPath}
 	a.up = websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	a.routes()
 	go a.trafficLoop()
 	go a.certExpiryLoop()
 	go a.acmeRenewLoop()
 	return a
+}
+
+// applyTraffic 把一次拉取的流量累加到总计与日账
+func (a *API) applyTraffic(serverID int64, tr map[string]map[string]int64) {
+	date := time.Now().Format("2006-01-02")
+	for name, v := range tr {
+		if strings.HasPrefix(name, "user:") {
+			u := strings.TrimPrefix(name, "user:")
+			_ = a.st.AddUserTraffic(u, v["up"], v["down"])
+			_ = a.st.AddDailyTraffic(date, serverID, "", u, v["up"], v["down"])
+		} else {
+			_ = a.st.AddInboundTraffic(serverID, name, v["up"], v["down"])
+			_ = a.st.AddDailyTraffic(date, serverID, name, "", v["up"], v["down"])
+		}
+	}
 }
 
 // trafficLoop 每 60 秒向在线 Agent 拉一次流量（Agent 侧 -reset 清零）
@@ -129,6 +145,18 @@ func (a *API) routes() {
 	m.HandleFunc("DELETE /api/users/{id}", a.auth(a.hDeleteUser))
 	m.HandleFunc("POST /api/users/{id}/deploy", a.auth(a.hDeployUser))
 
+	m.HandleFunc("GET /api/traffic/daily", a.auth(a.hTrafficDaily))
+	m.HandleFunc("GET /api/templates", a.auth(a.hListTemplates))
+	m.HandleFunc("POST /api/templates", a.auth(a.hSaveTemplate))
+	m.HandleFunc("DELETE /api/templates/{id}", a.auth(a.hDeleteTemplate))
+	m.HandleFunc("GET /api/logs", a.auth(a.hLogs))
+	m.HandleFunc("GET /api/backup/download", a.auth(a.hBackup))
+	m.HandleFunc("POST /api/backup/restore", a.auth(a.hRestore))
+	m.HandleFunc("GET /api/2fa/status", a.auth(a.hTOTPStatus))
+	m.HandleFunc("POST /api/2fa/setup", a.auth(a.hTOTPSetup))
+	m.HandleFunc("POST /api/2fa/enable", a.auth(a.hTOTPEnable))
+	m.HandleFunc("POST /api/2fa/disable", a.auth(a.hTOTPDisable))
+
 	m.HandleFunc("GET /api/settings", a.auth(a.hGetSettings))
 	m.HandleFunc("POST /api/settings", a.auth(a.hSetSettings))
 	m.HandleFunc("POST /api/settings/test-notify", a.auth(a.hTestNotify))
@@ -162,12 +190,24 @@ func idParam(r *http.Request) int64 {
 // ---------------- 认证 ----------------
 
 func (a *API) hLogin(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Username, Password string }
+	var req struct {
+		Username, Password, Code string
+	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	id, ok := a.st.CheckLogin(req.Username, req.Password)
 	if !ok {
 		writeErr(w, 401, "用户名或密码错误")
 		return
+	}
+	if a.totpEnabled() {
+		if req.Code == "" {
+			writeJSON(w, map[string]any{"ok": false, "need_2fa": true, "error": "需要两步验证码"})
+			return
+		}
+		if !totpVerify(a.st.GetSetting("totp_secret"), req.Code) {
+			writeErr(w, 401, "两步验证码不对")
+			return
+		}
 	}
 	tok, _ := a.st.CreateSession(id)
 	http.SetCookie(w, &http.Cookie{Name: "mmp_s", Value: tok, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 7 * 86400})
@@ -379,13 +419,7 @@ func (a *API) hPollServerTraffic(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	for name, v := range r2.Traffic {
-		if strings.HasPrefix(name, "user:") {
-			_ = a.st.AddUserTraffic(strings.TrimPrefix(name, "user:"), v["up"], v["down"])
-		} else {
-			_ = a.st.AddInboundTraffic(id, name, v["up"], v["down"])
-		}
-	}
+	a.applyTraffic(id, r2.Traffic)
 	a.enforceUsers()
 	writeJSON(w, map[string]any{"ok": r2.OK, "traffic": r2.Traffic, "msg": r2.Msg})
 }
@@ -733,7 +767,7 @@ func (a *API) hSub(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	writeSub(w, r, entries, sb.Name, used, sb.TrafficLimit, sb.ExpireAt)
+	a.writeSub(w, r, entries, sb.Name, used, sb.TrafficLimit, sb.ExpireAt)
 }
 
 func sniffFormat(r *http.Request) string {
@@ -757,15 +791,38 @@ func sniffFormat(r *http.Request) string {
 	}
 }
 
-func writeSub(w http.ResponseWriter, r *http.Request, entries []sub.Entry, name string, used, limit, expire int64) {
+func (a *API) writeSub(w http.ResponseWriter, r *http.Request, entries []sub.Entry, name string, used, limit, expire int64) {
 	upd := ""
 	if expire > 0 {
 		upd = fmt.Sprintf("; expire=%d", expire)
 	}
 	w.Header().Set("Subscription-Userinfo", fmt.Sprintf("upload=0; download=%d; total=%d%s", used, limit, upd))
-	body, ct := sub.Render(entries, name, sniffFormat(r))
+	format := sniffFormat(r)
+	body, ct := sub.Render(entries, name, format)
+	if format == "clash" || format == "mihomo" || format == "clash-meta" || format == "stash" || format == "yaml" {
+		if idStr := a.st.GetSetting("clash_template_id"); idStr != "" {
+			var id int64
+			_, _ = fmt.Sscanf(idStr, "%d", &id)
+			if t, err := a.st.GetTemplate(id); err == nil && t != nil {
+				body = sub.ClashTemplate(entries, name, t.Content)
+			}
+		}
+	}
 	w.Header().Set("Content-Type", ct)
 	_, _ = w.Write(body)
+}
+
+func (a *API) hTrafficDaily(w http.ResponseWriter, r *http.Request) {
+	days := 30
+	if v := r.URL.Query().Get("days"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 365 {
+			days = n
+		}
+	}
+	totals, _ := a.st.DailyTotals(days)
+	users, _ := a.st.TrafficByUser(days, 10)
+	inbounds, _ := a.st.TrafficByInbound(days, 10)
+	writeJSON(w, map[string]any{"ok": true, "days": days, "totals": totals, "users": users, "inbounds": inbounds})
 }
 
 // ---------------- Agent ----------------
@@ -789,14 +846,14 @@ func (a *API) hAgentWS(w http.ResponseWriter, r *http.Request) {
 	a.hub.Set(ac)
 	a.st.MarkServer(srv.ID, true, "", false)
 	if first {
-		a.tgNotify("🟢 MMPanel: 服务器「" + srv.Name + "」已上线")
+		a.notify("🟢 MMPanel: 服务器「" + srv.Name + "」已上线")
 	}
 	defer func() {
 		a.hub.Del(srv.ID, ac)
 		a.st.MarkServer(srv.ID, false, "", false)
 		_ = conn.Close()
 		if a.hub.Get(srv.ID) == nil {
-			a.tgNotify("🔴 MMPanel: 服务器「" + srv.Name + "」已离线")
+			a.notify("🔴 MMPanel: 服务器「" + srv.Name + "」已离线")
 		}
 	}()
 

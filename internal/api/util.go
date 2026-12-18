@@ -1,11 +1,85 @@
 package api
 
 import (
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"os/exec"
+	"strconv"
+	"strings"
 
+	"mmpanel/internal/store"
 	"mmpanel/internal/web"
 )
+
+// hListTemplates / hSaveTemplate / hDeleteTemplate 订阅模板
+func (a *API) hListTemplates(w http.ResponseWriter, r *http.Request) {
+	list, err := a.st.ListTemplates()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if list == nil {
+		list = []store.Template{}
+	}
+	writeJSON(w, map[string]any{"ok": true, "data": list, "active": a.st.GetSetting("clash_template_id")})
+}
+
+func (a *API) hSaveTemplate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID      int64  `json:"id"`
+		Name    string `json:"name"`
+		Content string `json:"content"`
+		Active  bool   `json:"active"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	if strings.TrimSpace(req.Name) == "" {
+		writeErr(w, 400, "名称不能为空")
+		return
+	}
+	t := &store.Template{ID: req.ID, Name: strings.TrimSpace(req.Name), Content: req.Content}
+	if err := a.st.SaveTemplate(t); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if req.Active {
+		_ = a.st.SetSetting("clash_template_id", strconv.FormatInt(t.ID, 10))
+	}
+	writeJSON(w, map[string]any{"ok": true, "data": t})
+}
+
+func (a *API) hDeleteTemplate(w http.ResponseWriter, r *http.Request) {
+	var id int64
+	_, _ = fmt.Sscanf(r.PathValue("id"), "%d", &id)
+	_ = a.st.DeleteTemplate(id)
+	if a.st.GetSetting("clash_template_id") == r.PathValue("id") {
+		_ = a.st.SetSetting("clash_template_id", "")
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+// hLogs 返回 mmpanel 服务最近的 journald 日志
+func (a *API) hLogs(w http.ResponseWriter, r *http.Request) {
+	n := 200
+	if v := r.URL.Query().Get("lines"); v != "" {
+		if x, err := strconv.Atoi(v); err == nil && x > 0 && x <= 2000 {
+			n = x
+		}
+	}
+	out, err := exec.Command("journalctl", "-u", "mmpanel", "-n", strconv.Itoa(n), "--no-pager", "-o", "cat").Output()
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": true, "lines": []string{"（读不到 journald 日志：可能不是 systemd 部署）"}})
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "lines": strings.Split(strings.TrimRight(string(out), "\n"), "\n")})
+}
+
+func randRead(b []byte) (int, error) { return rand.Read(b) }
 
 func base64Raw(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 

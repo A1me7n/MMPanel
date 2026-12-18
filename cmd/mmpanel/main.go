@@ -50,7 +50,7 @@ func runMaster(args []string) {
 	if pw != "" {
 		fmt.Printf("\n=== MMPanel 首次启动 ===\n用户名: %s\n密码:   %s\n（请登录后尽快修改）\n\n", *adminUser, pw)
 	}
-	a := api.New(st)
+	a := api.New(st, filepath.Join(*dataDir, "mmpanel.db"))
 	addr := fmt.Sprintf(":%d", *port)
 	srv := &http.Server{Addr: addr, Handler: a, ReadHeaderTimeout: 20 * time.Second}
 	// 若设置里指定了证书名（tls_cert_name）且证书库里有 → 直接上 HTTPS

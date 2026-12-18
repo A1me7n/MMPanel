@@ -18,6 +18,15 @@ type Entry struct {
 
 // Clash 生成 Clash(mihomo) 订阅 YAML
 func Clash(entries []Entry, subName string) []byte {
+	b, err := yaml.Marshal(ClashDoc(entries, subName))
+	if err != nil {
+		return []byte("")
+	}
+	return b
+}
+
+// ClashDoc 生成 Clash 文档结构（供模板渲染复用）
+func ClashDoc(entries []Entry, subName string) map[string]any {
 	var proxies []any
 	var names []string
 	for _, e := range entries {
@@ -39,12 +48,12 @@ func Clash(entries []Entry, subName string) []byte {
 	for _, n := range names {
 		sel = append(sel, n)
 	}
-	doc := map[string]any{
-		"mixed-port":         7890,
-		"allow-lan":          false,
-		"mode":               "rule",
-		"log-level":          "info",
-		"proxies":            proxies,
+	return map[string]any{
+		"mixed-port":  7890,
+		"allow-lan":   false,
+		"mode":        "rule",
+		"log-level":   "info",
+		"proxies":     proxies,
 		"proxy-groups": []any{
 			map[string]any{"name": "🚀 节点选择", "type": "select", "proxies": sel},
 			map[string]any{"name": "♻️ 自动选择", "type": "url-test", "url": "http://www.gstatic.com/generate_204",
@@ -57,11 +66,30 @@ func Clash(entries []Entry, subName string) []byte {
 			"MATCH,🚀 节点选择",
 		},
 	}
-	b, err := yaml.Marshal(doc)
+}
+
+func indentBlock(v any, pad string) string {
+	b, err := yaml.Marshal(v)
 	if err != nil {
-		return []byte("")
+		return ""
 	}
-	return b
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	for i, l := range lines {
+		lines[i] = pad + l
+	}
+	return strings.Join(lines, "\n")
+}
+
+// ClashTemplate 用用户模板渲染（{{proxies}} / {{proxy-groups}} / {{rules}} / {{name}}）
+func ClashTemplate(entries []Entry, subName, tmpl string) []byte {
+	doc := ClashDoc(entries, subName)
+	out := strings.NewReplacer(
+		"{{proxies}}", indentBlock(doc["proxies"], "  "),
+		"{{proxy-groups}}", indentBlock(doc["proxy-groups"], "  "),
+		"{{rules}}", indentBlock(doc["rules"], "  "),
+		"{{name}}", subName,
+	).Replace(tmpl)
+	return []byte(out)
 }
 
 // V2Ray 生成 base64 的分享链接列表

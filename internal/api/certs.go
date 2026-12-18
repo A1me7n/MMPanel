@@ -324,13 +324,13 @@ func (a *API) renewCerts() {
 		_ = json.Unmarshal([]byte(meta.Creds), &creds)
 		certPEM, keyPEM, notAfter, err := a.issueCert(meta.Domain, meta.Email, meta.Provider, creds)
 		if err != nil {
-			a.tgNotify("⚠️ MMPanel: 证书 " + c.Name + " 自动续期失败: " + err.Error())
+			a.notify("⚠️ MMPanel: 证书 " + c.Name + " 自动续期失败: " + err.Error())
 			continue
 		}
 		_ = a.st.UpsertCert(&store.Cert{Name: c.Name, Domain: c.Domain, CertPEM: certPEM, KeyPEM: keyPEM,
 			Source: "acme", Provider: c.Provider, NotAfter: notAfter, CreatedAt: c.CreatedAt})
 		a.redeployCertUsers(c.Name)
-		a.tgNotify("🔁 MMPanel: 证书 " + c.Name + " 已自动续期")
+		a.notify("🔁 MMPanel: 证书 " + c.Name + " 已自动续期")
 	}
 }
 
