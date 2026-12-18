@@ -2,7 +2,9 @@ package api
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -60,6 +62,10 @@ func (a *API) originCert(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		return nil, errors.New("需要 Cloudflare 回源连接")
 	}
 	host := strings.ToLower(strings.TrimSuffix(hello.ServerName, "."))
+	return a.originPair(host)
+}
+
+func (a *API) originPair(host string) (*tls.Certificate, error) {
 	if !a.originAllowed(host) {
 		return nil, errors.New("未绑定此回源域名")
 	}
@@ -148,6 +154,8 @@ func (a *API) ServePanel(addr, origin string) error {
 	if origin != "" {
 		if edge := a.startOrigin(info); edge != nil {
 			defer edge.Close()
+		} else if a.OnReady != nil {
+			return errors.New("更新后无法绑定独立回源端口")
 		}
 	}
 	if info.TLS {
@@ -155,8 +163,81 @@ func (a *API) ServePanel(addr, origin string) error {
 			return a.keyPair(a.CertificateName(hello.ServerName, certName))
 		}}
 		log.Printf("MMPanel 主控已启动: https://%s", addr)
-		return srv.ServeTLS(main, "", "")
+	} else {
+		log.Printf("MMPanel 主控已启动: http://%s", addr)
 	}
-	log.Printf("MMPanel 主控已启动: http://%s", addr)
-	return srv.Serve(main)
+	serve := func() error {
+		if info.TLS {
+			return srv.ServeTLS(main, "", "")
+		}
+		return srv.Serve(main)
+	}
+	if a.OnReady == nil {
+		return serve()
+	}
+	// Test the real handler through the just-bound socket before committing a
+	// trial. Never use a proxy, follow redirects, or dial a configured domain.
+	done := make(chan error, 1)
+	go func() { done <- serve() }()
+	if err := a.checkTrial(main.Addr(), certName, origin != ""); err != nil {
+		_ = srv.Close()
+		return fmt.Errorf("更新后主控自检失败: %w", err)
+	}
+	if err := a.OnReady(); err != nil {
+		_ = srv.Close()
+		return err
+	}
+	return <-done
+}
+
+func (a *API) checkTrial(address net.Addr, certName string, edge bool) error {
+	host, port, err := net.SplitHostPort(address.String())
+	if err != nil {
+		return err
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		host = "127.0.0.1"
+		if ip.To4() == nil {
+			host = "::1"
+		}
+	}
+	var domain string
+	if u, e := url.Parse(a.st.GetSetting(panelBaseKey)); e == nil {
+		domain = u.Hostname()
+	}
+	tr := &http.Transport{DisableKeepAlives: true}
+	scheme := "http"
+	if edge && domain != "" && certName != "" {
+		if _, err := a.originPair(domain); err != nil {
+			return err
+		}
+	}
+	if !edge && certName != "" {
+		pair, err := a.keyPair(certName)
+		if err != nil || pair.Leaf == nil {
+			return errors.New("无法加载主控证书")
+		}
+		leaf := pair.Leaf
+		if domain == "" {
+			if len(leaf.DNSNames) > 0 {
+				domain = strings.Replace(leaf.DNSNames[0], "*.", "check.", 1)
+			} else if len(leaf.IPAddresses) > 0 {
+				domain = leaf.IPAddresses[0].String()
+			}
+		}
+		roots := x509.NewCertPool()
+		roots.AddCert(leaf)
+		tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: domain}
+		scheme = "https"
+	}
+	cl := http.Client{Transport: tr, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := cl.Get(scheme + "://" + net.JoinHostPort(host, port) + "/assets/mark.svg")
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "image/svg+xml") {
+		return errors.New("主控静态资源响应异常")
+	}
+	return nil
 }

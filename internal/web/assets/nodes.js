@@ -2,6 +2,8 @@ import { api, esc, icon, modal, toast } from './ui.js'
 import { size } from './charts.js'
 import { profiles, portProtocol, conflict, proposedPort, suggestedCert } from './node-profiles.js'
 import { batchWizard } from './node-batch.js'
+import { importAction, importEditor, importedGroup } from './node-import.js'
+import { sourceAction, sourceEditor } from './sources.js'
 
 const protocols = new Map([
   ['vless', 'VLESS'], ['vmess', 'VMess'], ['trojan', 'Trojan'], ['shadowsocks', 'Shadowsocks'],
@@ -112,7 +114,7 @@ function groupCard(server, all, visible, deployment) {
 }
 
 export function renderNodes(host, ctx) {
-  const { servers, inbounds, deployments, id, refresh } = ctx
+  const { servers, inbounds, deployments, imports = [], sources = [], id, refresh } = ctx
   const byId = new Map(servers.map(s => [s.id, s]))
   const plans = new Map(deployments.map(d => [d.server_id, d]))
   const groups = new Map(servers.map(s => [s.id, []]))
@@ -120,36 +122,48 @@ export function renderNodes(host, ctx) {
   const page = document.createElement('section')
   host.replaceChildren(page)
   page.className = 'nd-library stack'
-  if (!servers.length) {
+  if (!servers.length && !imports.length && !sources.length) {
     page.innerHTML = `<div class="card empty"><span class="badge teal">${icon('servers')}</span>
-      <h2>先接入一台服务器</h2><p>选择完整管理模式，即可在此配置和部署节点。</p>
+      <h2>添加第一个节点</h2><p>已有分享链接可直接导入。如需创建和部署节点，请接入完整管理 Agent。</p>
+      <div class="row"><button class="pri" data-op="import">${icon('subs')}导入链接</button>
+        <button data-source-op="add">${icon('down')}导入订阅源</button></div>
       <a href="#/servers">前往服务器管理 ${icon('next')}</a></div>`
+    page.querySelector('[data-op=import]').onclick = () => importEditor(refresh)
+    page.querySelector('[data-source-op=add]').onclick = () => sourceEditor(refresh)
     return
   }
-  const enabled = inbounds.filter(n => n.enabled).length
+  const nodes = [...inbounds,...imports]
+  const active = n => n.enabled && (!n.source_id || n.source_enabled)
+  const enabled = nodes.filter(active).length
+  const externalGroups = new Map([[0,[]],...sources.map(s=>[s.id,[]])])
+  for (const n of imports) externalGroups.get(n.source_id || 0)?.push(n)
   const manageable = servers.filter(s => !s.monitor_only)
   const needsReview = s => {
     const state = plans.get(s.id)?.status
     return !s.monitor_only && (['pending','failed'].includes(state) || state === 'unverified' && groups.get(s.id).length > 0)
   }
   const pending = manageable.filter(needsReview).length
-  const filters = [['', '全部节点', inbounds.length], ['enabled', '启用', enabled],
-    ['disabled', '停用', inbounds.length - enabled], ['todo', '待处理', pending + ' 台']]
+  const filters = [['', '全部节点', nodes.length], ['enabled', '启用', enabled],
+    ['disabled', '停用', nodes.length - enabled], ['todo', '待处理', pending + ' 台']]
   page.innerHTML = `
     <div class="between nd-top">
       <div class="nd-tabs" role="group" aria-label="节点筛选">
         ${filters.map(([key, label, n]) => `<button data-tab="${key}" aria-pressed="${!key}">${label} <b>${n}</b></button>`).join('')}
       </div>
-      ${manageable.length ? `<div class="row nd-create">
+      <div class="row nd-create">
+        <button data-op="import">${icon('subs')}导入链接</button>
+        <button data-source-op="add">${icon('down')}导入订阅源</button>
+        ${manageable.length ? `
         <button data-op="batch">${icon('grid')}批量创建</button>
-        <button class="pri" data-op="add">${icon('plus')}添加节点</button>
-      </div>` : '<a href="#/servers">接入完整管理 Agent</a>'}
+        <button class="pri" data-op="add">${icon('plus')}添加节点</button>` : '<a href="#/servers">接入完整管理 Agent</a>'}
+      </div>
     </div>
     <div class="nd-filters">
       <label class="search">${icon('search')}<input type="search" placeholder="搜索节点、服务器、IP 或端口" aria-label="搜索节点"></label>
-      <select aria-label="选择服务器" data-server><option value="">全部服务器</option>${options(servers.map(s => [s.id, s.name]))}</select>
+      <select aria-label="选择服务器" data-server><option value="">全部来源</option>${imports.length ? '<option value="external">外部节点</option>' : ''}
+        ${options(sources.map(s => ['src-'+s.id, '订阅源 · '+s.name]))}${options(servers.map(s => [s.id, s.name]))}</select>
       <select aria-label="筛选协议" data-protocol><option value="">全部协议</option>
-        ${options([...new Set(inbounds.map(n => n.protocol))].map(p => [p, protocolName(p)]))}</select>
+        ${options([...new Set(nodes.map(n => n.protocol))].map(p => [p, protocolName(p)]))}</select>
       <span role="status" class="muted"></span>
     </div>
     <div data-groups class="stack"></div>`
@@ -178,13 +192,30 @@ export function renderNodes(host, ctx) {
       count += visible.length
       cards.push(groupCard(server, all, visible, plan))
     }
-    page.querySelector('[role=status]').textContent = `${cards.length} 台服务器 · ${count} 个节点`
+    const serverCount=cards.length
+    if (tab !== 'todo' && !Number(filter.value)) {
+      const external=[]
+      for (const source of [null,...sources]) {
+        if (filter.value.startsWith('src-') && filter.value!=='src-'+source?.id) continue
+        const all = externalGroups.get(source?.id || 0)
+        const visible = all.filter(n => {
+          if (protocol.value && n.protocol!==protocol.value) return false
+          if (tab==='enabled' && !active(n) || tab==='disabled' && active(n)) return false
+          return ['外部节点',source?.name,source?.host,n.name,n.address,n.port,protocolName(n.protocol),n.transport,n.security].join(' ').toLowerCase().includes(q)
+        })
+        if (visible.length || (source && !all.length && !q && !protocol.value && !tab))
+          external.push(importedGroup(all,visible,source,q || protocol.value || tab || filter.value.startsWith('src-')))
+        count+=visible.length
+      }
+      cards.unshift(...external)
+    }
+    page.querySelector('[role=status]').textContent = `${serverCount} 台服务器 · ${count} 个节点`
     results.innerHTML = cards.join('') || '<div class="empty card">没有符合条件的节点<button data-op="clear">清除筛选</button></div>'
     page.querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tab === tab))
   }
   search.oninput = protocol.onchange = paint
   filter.onchange = () => {
-    history.replaceState(history.state, '', '#/inbounds' + (filter.value ? '/' + filter.value : ''))
+    history.replaceState(history.state, '', '#/inbounds' + (Number(filter.value) ? '/' + filter.value : ''))
     paint()
   }
   page.onclick = event => {
@@ -195,6 +226,10 @@ export function renderNodes(host, ctx) {
       return paint()
     }
     const op = button.dataset.op
+    if (button.dataset.sourceOp) return sourceAction(button,sources,refresh)
+    if (op === 'import') return importEditor(refresh)
+    const external = button.closest('[data-import]')
+    if (external) return importAction(op,imports.find(n=>n.id===Number(external.dataset.import)),refresh)
     if (op === 'clear') {
       search.value = filter.value = protocol.value = tab = ''
       return filter.onchange()
@@ -256,6 +291,8 @@ function nodeEditor({ servers, inbounds, certs, refresh }, current, item = {}) {
       <div class="nd-steps">${['选择 VPS','配置节点','核对草稿'].map((name,i) =>
         `<span><b>${i + 1}</b>${name}</span>`).join('')}</div>
       <section data-step="0" class="stack">
+        <button type="button" data-import-link>${icon('subs')}已有分享链接？导入外部节点 ${icon('next')}</button>
+        <button type="button" data-import-source>${icon('down')}已有订阅地址？导入订阅源 ${icon('next')}</button>
         <h3>部署到哪台服务器？</h3>
         <div class="nd-targets">${targets.map(s => `<label>
           <input type="radio" name="server" value="${s.id}" ${s.id === server.id ? 'checked' : ''}>
@@ -302,6 +339,8 @@ function nodeEditor({ servers, inbounds, certs, refresh }, current, item = {}) {
       </div>
     </form>`)
   const form = box.querySelector('form')
+  form.querySelector('[data-import-link]').onclick = () => importEditor(refresh)
+  form.querySelector('[data-import-source]').onclick = () => sourceEditor(refresh)
   const fields = form.elements
   const get = selector => form.querySelector(selector)
   const { protocol, transport, security, cert_name: cert, port } = fields

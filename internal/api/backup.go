@@ -113,10 +113,24 @@ func (a *API) hRestoreConfirm(w http.ResponseWriter, r *http.Request) {
 	}
 	a.backupMu.Lock()
 	defer a.backupMu.Unlock()
+	username, ok := a.confirmAdmin(w, r, req.Password, req.Code, "restore")
+	if !ok {
+		return
+	}
+	err := a.st.ConfirmRestore(a.dbPath, req.ID)
+	if err == nil {
+		a.st.AddSecurityEvent(clientIP(r), "restore_pending", username, "")
+	}
+	a.restoreResponse(w, err)
+}
+
+// confirmAdmin binds a sensitive action to the current session and applies
+// the same failure throttling and second factor as account verification.
+func (a *API) confirmAdmin(w http.ResponseWriter, r *http.Request, password, code, action string) (string, bool) {
 	ip := clientIP(r)
 	if banned, _ := a.st.IPBanned(ip); banned {
 		writeErr(w, 403, "验证尝试过多，请稍后重试")
-		return
+		return "", false
 	}
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if c, err := r.Cookie("mmp_s"); err == nil && c.Value != "" {
@@ -126,28 +140,24 @@ func (a *API) hRestoreConfirm(w http.ResponseWriter, r *http.Request) {
 	var username string
 	if !valid || a.st.DB().QueryRow("SELECT username FROM admins WHERE id=?", id).Scan(&username) != nil {
 		writeErr(w, 401, "请重新登录")
-		return
+		return "", false
 	}
-	if admin, valid := a.st.CheckLogin(username, req.Password); !valid || admin != id {
-		a.recordLoginFailure(ip, username, "restore_password")
+	if admin, valid := a.st.CheckLogin(username, password); !valid || admin != id {
+		a.recordLoginFailure(ip, username, action+"_password")
 		writeErr(w, 403, "当前管理员密码错误")
-		return
+		return "", false
 	}
 	a.totpMu.Lock()
 	defer a.totpMu.Unlock()
 	secret, err := a.st.ReadSetting("totp_secret")
 	if err != nil {
 		writeErr(w, 500, "无法读取两步验证设置")
-		return
+		return "", false
 	}
-	if secret != "" && !totpVerify(secret, req.Code) {
-		a.recordLoginFailure(ip, username, "restore_totp")
+	if secret != "" && !totpVerify(secret, code) {
+		a.recordLoginFailure(ip, username, action+"_totp")
 		writeErr(w, 403, "请输入正确的两步验证码")
-		return
+		return "", false
 	}
-	err = a.st.ConfirmRestore(a.dbPath, req.ID)
-	if err == nil {
-		a.st.AddSecurityEvent(ip, "restore_pending", username, "")
-	}
-	a.restoreResponse(w, err)
+	return username, true
 }

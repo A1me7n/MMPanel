@@ -1,0 +1,21 @@
+#modal:has(.vps-admin) {width:min(650px,95vw);overflow-wrap:anywhere}
+.vps-services,.vps-node {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.vps-services>div,.vps-note {border-radius:10px;padding:12px;background:var(--soft)}
+.vps-services strong {display:block;font-size:16px}
+.vps-ok {color:var(--primary)}
+.vps-rules {border-block:1px solid var(--line);padding-block:2px}
+.vps-rules>p {padding-block:14px}
+.vps-node {grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) 90px;align-items:center;padding-block:11px}
+.vps-node+.vps-node {border-top:1px solid var(--line)}
+.vps-node>div {display:grid;gap:3px;min-width:0}
+.vps-node>small {justify-self:center}
+.vps-note p {margin-top:7px}
+.vps-admin .mono {font-size:12px}
+@media(max-width:500px) {
+  #modal:has(.vps-admin) {padding:16px}
+  .vps-services {gap:6px}
+  .vps-services>div {padding:9px}
+  .vps-services strong {font-size:14px}
+  .vps-node {grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;font-size:13px;gap:6px}
+  .vps-node button {padding-inline:7px}
+}

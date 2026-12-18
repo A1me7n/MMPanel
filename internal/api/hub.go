@@ -13,20 +13,22 @@ import (
 // ---- 主控 ⇄ Agent 消息 ----
 
 type msgIn struct {
-	Diagnostics bool                        `json:"diagnostics,omitempty"`
-	Checks      []ListenerCheck             `json:"checks,omitempty"`
-	MonitorOnly bool                        `json:"monitor_only"`
-	Sample      *monitor.Sample             `json:"sample"`
-	Type        string                      `json:"type"` // hello / result / status / traffic
-	ID          string                      `json:"id"`
-	Version     string                      `json:"version"`
-	OK          bool                        `json:"ok"`
-	Msg         string                      `json:"msg"`
-	XrayRunning bool                        `json:"xray_running"`
-	Traffic     map[string]map[string]int64 `json:"traffic"`
-	Cert        string                      `json:"cert"`
-	Key         string                      `json:"key"`
-	Raw         json.RawMessage             `json:"-"`
+	VPSManagement bool                        `json:"vps_management,omitempty"`
+	VPS           *VPSReport                  `json:"vps,omitempty"`
+	Diagnostics   bool                        `json:"diagnostics,omitempty"`
+	Checks        []ListenerCheck             `json:"checks,omitempty"`
+	MonitorOnly   bool                        `json:"monitor_only"`
+	Sample        *monitor.Sample             `json:"sample"`
+	Type          string                      `json:"type"` // hello / result / status / traffic
+	ID            string                      `json:"id"`
+	Version       string                      `json:"version"`
+	OK            bool                        `json:"ok"`
+	Msg           string                      `json:"msg"`
+	XrayRunning   bool                        `json:"xray_running"`
+	Traffic       map[string]map[string]int64 `json:"traffic"`
+	Cert          string                      `json:"cert"`
+	Key           string                      `json:"key"`
+	Raw           json.RawMessage             `json:"-"`
 }
 
 type fileSpec struct {
@@ -36,6 +38,7 @@ type fileSpec struct {
 }
 
 type msgOut struct {
+	VPS       *VPSRequest       `json:"vps,omitempty"`
 	Ports     []DiagnosticPort  `json:"ports,omitempty"`
 	Type      string            `json:"type"` // apply / status / traffic / acme-http
 	ID        string            `json:"id"`
@@ -49,17 +52,20 @@ type msgOut struct {
 }
 
 type agentConn struct {
-	canDiagnose bool
-	srvID       int64
-	conn        *websocket.Conn
-	writeMu     sync.Mutex
-	mu          sync.Mutex
-	pending     map[string]chan msgIn
-	monitorOnly bool
-	rtt         time.Duration
-	pongAt      time.Time
-	sentPing    time.Time
-	samples     []monitor.Sample
+	canManageVPS bool
+	vpsMu        sync.Mutex
+	firewallPlan *firewallPlan // protected by vpsMu, scoped to this connection
+	canDiagnose  bool
+	srvID        int64
+	conn         *websocket.Conn
+	writeMu      sync.Mutex
+	mu           sync.Mutex
+	pending      map[string]chan msgIn
+	monitorOnly  bool
+	rtt          time.Duration
+	pongAt       time.Time
+	sentPing     time.Time
+	samples      []monitor.Sample
 }
 
 func (a *agentConn) write(v any) error {

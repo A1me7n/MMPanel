@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"strconv"
@@ -156,6 +157,10 @@ func firewallVerdict(action string) string {
 }
 
 func parseUFW(text string) (fw firewallSnapshot) {
+	return parseUFWFor(text, "")
+}
+
+func parseUFWFor(text, ipv4 string) (fw firewallSnapshot) {
 	policies := [3]firewallPolicy{}
 	rows, hasV6 := false, false
 	for line := range strings.Lines(text) {
@@ -189,6 +194,18 @@ func parseUFW(text string) (fw firewallSnapshot) {
 			}
 		}
 		f := strings.Fields(line)
+		// Verbose UFW uses "address port/protocol" when the destination
+		// is scoped. Without a target we can only narrow down the port.
+		scoped := false
+		if len(f) >= 5 && family == family4 && f[3] == "IN" {
+			if dst, err := netip.ParseAddr(f[0]); err == nil && dst.Is4() {
+				if ipv4 != "" && ipv4 != dst.String() {
+					continue
+				}
+				f = f[1:]
+				scoped = ipv4 == ""
+			}
+		}
 		if len(f) >= 3 && (f[2] == "OUT" || f[2] == "FWD") {
 			continue
 		}
@@ -199,7 +216,7 @@ func parseUFW(text string) (fw firewallSnapshot) {
 			}
 			if r.protocol != "" && r.protocol != "tcp" && r.protocol != "udp" {
 				r = firewallRule{verdict: "unknown"}
-			} else if len(f) == 4 && f[3] == "Anywhere" {
+			} else if !scoped && len(f) == 4 && f[3] == "Anywhere" {
 				r.verdict = firewallVerdict(f[1])
 			}
 		}

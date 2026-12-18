@@ -20,7 +20,7 @@ import (
 // Never install executable schema, triggers, or indexes from an uploaded file.
 var restoreTables = []string{
 	"admins", "sessions", "servers", "server_meta", "monitor_samples",
-	"inbounds", "subscriptions", "certs", "users", "user_inbounds",
+	"inbounds", "subscription_sources", "imported_nodes", "subscriptions", "certs", "users", "user_inbounds",
 	"security_events", "ip_bans", "templates", "traffic_daily", "acme_meta",
 	"settings", "server_deployments", "deployment_history",
 }
@@ -48,7 +48,9 @@ func importColumns(ctx context.Context, tx *sql.Tx, table string) (string, error
 		if !src.Valid {
 			switch table + "." + name {
 			case "inbounds.up", "inbounds.down", "inbounds.core", "users.cycle_days", "users.last_reset_at",
-				"subscriptions.deployed_only", "subscriptions.template_id", "server_meta.monitor_only", "server_meta.node_domain":
+				"subscriptions.deployed_only", "subscriptions.template_id", "subscriptions.import_ids", "subscriptions.imports_only",
+				"subscriptions.source_ids", "imported_nodes.source_id", "imported_nodes.source_pos",
+				"server_meta.monitor_only", "server_meta.node_domain":
 				continue
 			}
 		}
@@ -86,7 +88,7 @@ func checkBackupSchema(ctx context.Context, tx *sql.Tx) (map[string]string, erro
 	}
 	columns := make(map[string]string)
 	for _, table := range restoreTables {
-		if table == "monitor_samples" || table == "server_deployments" || table == "deployment_history" {
+		if table == "monitor_samples" || table == "server_deployments" || table == "deployment_history" || table == "imported_nodes" || table == "subscription_sources" {
 			var exists bool
 			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM incoming.sqlite_schema WHERE type='table' AND name=?)", table).Scan(&exists); err != nil {
 				return nil, err
@@ -175,7 +177,7 @@ func (s *Store) importBackup(ctx context.Context, path string, result *RestoreRe
 	if err != nil {
 		return nil, err
 	}
-	counts := map[string]int64{"servers": 0, "inbounds": 0, "subscriptions": 0, "users": 0, "certs": 0}
+	counts := map[string]int64{"servers": 0, "inbounds": 0, "imported_nodes": 0, "subscription_sources": 0, "subscriptions": 0, "users": 0, "certs": 0}
 	for _, table := range restoreTables {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM main."+table); err != nil {
 			return nil, err

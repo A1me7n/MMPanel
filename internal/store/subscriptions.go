@@ -7,11 +7,12 @@ import (
 	"time"
 )
 
-const selectSub = "SELECT id,name,token,inbound_ids,traffic_limit,expire_at,used,created_at,deployed_only,template_id FROM subscriptions"
+const subColumns = "id,name,token,inbound_ids,traffic_limit,expire_at,used,created_at,deployed_only,template_id,import_ids,imports_only,source_ids"
+const selectSub = "SELECT " + subColumns + " FROM subscriptions"
 
 func scanSub(row interface{ Scan(...any) error }) (*Subscription, error) {
 	var x Subscription
-	err := row.Scan(&x.ID, &x.Name, &x.Token, &x.InboundIDs, &x.TrafficLimit, &x.ExpireAt, &x.Used, &x.CreatedAt, &x.DeployedOnly, &x.TemplateID)
+	err := row.Scan(&x.ID, &x.Name, &x.Token, &x.InboundIDs, &x.TrafficLimit, &x.ExpireAt, &x.Used, &x.CreatedAt, &x.DeployedOnly, &x.TemplateID, &x.ImportIDs, &x.ImportsOnly, &x.SourceIDs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -58,8 +59,14 @@ func (s *Store) CreateSub(name string, ids []int64) (*Subscription, error) {
 func (s *Store) InsertSub(x *Subscription) error {
 	x.Token = randHex(24)
 	x.CreatedAt = time.Now().Unix()
-	res, err := s.db.Exec("INSERT INTO subscriptions(name,token,inbound_ids,traffic_limit,expire_at,created_at,deployed_only,template_id) VALUES(?,?,?,?,?,?,?,?)",
-		x.Name, x.Token, x.InboundIDs, x.TrafficLimit, x.ExpireAt, x.CreatedAt, x.DeployedOnly, x.TemplateID)
+	if x.ImportIDs == "" {
+		x.ImportIDs = "[]"
+	}
+	if x.SourceIDs == "" {
+		x.SourceIDs = "[]"
+	}
+	res, err := s.db.Exec("INSERT INTO subscriptions(name,token,inbound_ids,traffic_limit,expire_at,created_at,deployed_only,template_id,import_ids,imports_only,source_ids) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+		x.Name, x.Token, x.InboundIDs, x.TrafficLimit, x.ExpireAt, x.CreatedAt, x.DeployedOnly, x.TemplateID, x.ImportIDs, x.ImportsOnly, x.SourceIDs)
 	if err != nil {
 		return err
 	}
@@ -68,11 +75,11 @@ func (s *Store) InsertSub(x *Subscription) error {
 }
 
 func (s *Store) UpdateSub(x *Subscription) error {
-	_, err := s.db.Exec("UPDATE subscriptions SET name=?,inbound_ids=?,traffic_limit=?,expire_at=?,deployed_only=?,template_id=? WHERE id=?",
-		x.Name, x.InboundIDs, x.TrafficLimit, x.ExpireAt, x.DeployedOnly, x.TemplateID, x.ID)
+	_, err := s.db.Exec("UPDATE subscriptions SET name=?,inbound_ids=?,traffic_limit=?,expire_at=?,deployed_only=?,template_id=?,import_ids=?,imports_only=?,source_ids=? WHERE id=?",
+		x.Name, x.InboundIDs, x.TrafficLimit, x.ExpireAt, x.DeployedOnly, x.TemplateID, x.ImportIDs, x.ImportsOnly, x.SourceIDs, x.ID)
 	return err
 }
 
 func (s *Store) RotateSub(id int64) (*Subscription, error) {
-	return scanSub(s.db.QueryRow("UPDATE subscriptions SET token=? WHERE id=? RETURNING id,name,token,inbound_ids,traffic_limit,expire_at,used,created_at,deployed_only,template_id", randHex(24), id))
+	return scanSub(s.db.QueryRow("UPDATE subscriptions SET token=? WHERE id=? RETURNING "+subColumns, randHex(24), id))
 }

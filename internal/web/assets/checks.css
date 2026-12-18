@@ -33,7 +33,7 @@
 .recovery .rc-panel {padding-top:16px;border-top:1px solid var(--line)}
 .recovery [data-restore] {gap:12px}
 .recovery input[type=file] {max-width:100%;min-width:0;height:auto;padding:10px}
-.rc-counts {grid-template-columns:repeat(5,minmax(0,1fr))}
+.rc-counts {grid-template-columns:repeat(3,minmax(0,1fr))}
 .rc-counts>div {justify-content:center;flex-wrap:wrap}
 .rc-counts b {font-size:20px}
 .rc-digest {flex-wrap:wrap}

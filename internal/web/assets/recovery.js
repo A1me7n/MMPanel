@@ -2,14 +2,14 @@ import { api, esc, icon, toast } from './ui.js'
 
 const path = '/api/backup/restore'
 const when = unix => new Date(unix*1000).toLocaleString('zh-CN',{hour12:false})
-const resources = {servers:'服务器', inbounds:'节点', subscriptions:'订阅', users:'用户', certs:'证书'}
+const resources = {servers:'服务器', inbounds:'托管节点', imported_nodes:'外部节点', subscription_sources:'上游订阅',subscriptions:'我的订阅', users:'用户', certs:'证书'}
 
 export function recoveryCard() {
   return `<section class="card stack recovery">
     <div class="between"><h3>备份与恢复</h3>
       <a href="/api/backup/download" download>${icon('down')} 下载数据库快照</a>
     </div>
-    <p class="muted">备份含管理员信息、节点密钥和域名服务凭据，请加密保存。恢复只影响主控数据库，节点上的服务不会自动回退。</p>
+    <p class="muted">备份含管理员信息、上游订阅地址、节点密钥和域名服务凭据，请加密保存。恢复后会按原计划刷新上游订阅，节点上的服务不会自动回退。</p>
     <div data-recovery aria-live="polite">正在查询恢复计划…</div>
   </section>`
 }

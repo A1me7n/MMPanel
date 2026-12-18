@@ -71,7 +71,14 @@ func TestRestoreRoundTrip(t *testing.T) {
 	s, path := restoreStore(t)
 	currentSession, err := s.CreateSession(1)
 	mustRestore(t, err)
-	b := restoreFixture(t, s, "ALTER TABLE subscriptions DROP COLUMN template_id; DROP TABLE deployment_history; UPDATE sqlite_sequence SET seq=75 WHERE name='servers';")
+	b := restoreFixture(t, s, `ALTER TABLE subscriptions DROP COLUMN template_id;
+		ALTER TABLE subscriptions DROP COLUMN import_ids;
+		ALTER TABLE subscriptions DROP COLUMN source_ids;
+		DROP TABLE subscription_sources;
+		ALTER TABLE subscriptions DROP COLUMN imports_only;
+		DROP TABLE imported_nodes;
+		DROP TABLE deployment_history;
+		UPDATE sqlite_sequence SET seq=75 WHERE name='servers';`)
 	p := stageAndConfirm(t, s, path, b)
 	if s.GetSetting("example") != "current" || readRestoreStatus(t, s).Plan.State != "pending" {
 		t.Fatal("confirmation mutated live data")

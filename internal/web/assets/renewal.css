@@ -1,0 +1,29 @@
+[data-renewals] { container-type: inline-size }
+.cert-summary {
+  display:grid;
+  grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,1.2fr) minmax(150px,.9fr);
+  align-items:center;
+  gap:12px 16px;
+  padding:16px 0;
+  border-top:1px solid var(--line);
+  overflow-wrap:anywhere;
+}
+.cert-summary:last-child { border-bottom:1px solid var(--line) }
+.cert-summary p { margin-top:5px }
+.cert-summary .mono { font-size:13px }
+.cert-summary .row { gap:6px }
+.cert-summary .cert-attention { color:var(--red);background:color-mix(in srgb,var(--red) 9%,transparent) }
+.cert-controls { display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:6px }
+.cert-controls button { padding:6px 10px }
+.cert-controls button.del { color:var(--red) }
+.cert-controls button:disabled { cursor:not-allowed }
+.cert-controls a { font-size:13px;padding:6px }
+.cert-summary .cert-hint { margin:0;grid-column:1/-1 }
+@container (max-width: 850px) {
+  .cert-summary { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .cert-info,.cert-controls { grid-column:1/-1 }
+  .cert-controls { justify-content:flex-start }
+}
+@container (max-width: 440px) {
+  .cert-summary { grid-template-columns:minmax(0,1fr) }
+}

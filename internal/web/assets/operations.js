@@ -1,4 +1,5 @@
 import { recoveryCard, mountRecovery } from './recovery.js'
+import { mountRenewals } from './renewal.js'
 import { listenerView, confirmTLS, tlsSaved } from './bindings.js'
 
 // A fresh container keeps late responses from painting over a different view.
@@ -240,7 +241,9 @@ async function logs(root, ctx) {
   const [journal, events, bans] = await Promise.all([
     api('/api/logs?lines=300'), api('/api/security/events?limit=50'), api('/api/security/bans'),
   ])
-  const names = new Map([['login_ok', '登录成功'], ['login_fail', '登录失败']])
+  const names = new Map([['login_ok', '登录成功'], ['login_fail', '登录失败'],
+    ['firewall_requested','已请求防火墙变更'],['firewall_verified','防火墙变更已核验'],['firewall_unconfirmed','防火墙变更未确认'],
+    ['restore_pending','已安排数据库恢复'],['update_pending','主控更新已就绪'],['update_failed','主控更新失败']])
   root.innerHTML = `
     <div class="card stack">
       <div class="row">
@@ -257,12 +260,13 @@ async function logs(root, ctx) {
         <button data-unban="${esc(b.ip)}">解封</button></div>`).join('') || '<p class="muted">当前没有被封禁的 IP。</p>'}
     </div>
     <div class="card stack">
-      <h3>登录安全事件</h3>
+      <h3>安全与操作记录</h3>
       <div class="table-wrap"><table>
         <thead><tr><th>时间</th><th>IP 地址</th><th>事件</th><th>用户名</th></tr></thead>
         <tbody>${events.data.map(e => `<tr><td>${dateTime(e.at)}</td><td class="mono">${esc(e.ip)}</td>
-          <td><span class="tag ${e.kind === 'login_ok' ? 'on' : ''}">${esc(names.get(e.kind) || e.kind)}</span></td>
-          <td>${esc(e.username || '—')}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">暂无登录事件</td></tr>'}
+          <td><span class="tag ${e.kind === 'login_ok' ? 'on' : ''}">${esc(names.get(e.kind) || e.kind)}</span>
+            ${e.kind?.startsWith('firewall_') && e.detail ? `<small> ${esc(e.detail)}</small>` : ''}</td>
+          <td>${esc(e.username || '—')}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">暂无相关记录</td></tr>'}
         </tbody>
       </table></div>
     </div>`
@@ -298,28 +302,21 @@ const dnsExamples = {
 }
 
 function certs(root, { api, certs, servers, esc, refresh, toast, tlsCertName, subCertName }) {
-  const source = new Map([['upload', '手动上传'], ['acme', 'DNS-01'], ['acme-http', 'HTTP-01']])
   const contact = '<label>联系邮箱<input type="email" name="email" placeholder="admin@example.com" required></label>'
   const name = '<label>证书名称<input name="name" placeholder="留空使用域名或 IP"></label>'
   const domain = '<label>域名<input name="domain" placeholder="example.com 或 *.example.com" required></label>'
   root.innerHTML = `
     <div class="card stack">
       <div class="between">
-        <div class="row"><h3>证书库</h3><span class="tag">${certs.length} 张</span></div>
+        <div class="row"><h3>证书库</h3><span class="tag" data-cert-count></span></div>
         <a href="#/domains">Cloudflare 解析与签发 ›</a>
       </div>
-      <div class="table-wrap"><table>
-        <thead><tr><th>名称</th><th>域名或 IP</th><th>来源</th><th>到期时间</th><th>操作</th></tr></thead>
-        <tbody>${certs.map(c => `<tr>
-          <td>${esc(c.name)} ${c.name === tlsCertName ? '<span class="tag on">主控 HTTPS</span>' : ''} ${c.name === subCertName ? '<span class="tag on">订阅 HTTPS</span>' : ''}</td><td class="mono">${esc(c.domain || '—')}</td>
-          <td>${esc(source.get(c.source) || c.source)}${c.source === 'acme' && c.provider ? ' · ' + esc(c.provider) : ''}</td>
-          <td>${c.not_after ? dateTime(c.not_after) : '—'}
-            ${c.not_after && c.not_after * 1000 < Date.now() ? '<span class="warn">已过期</span>' :
-              c.not_after && c.not_after * 1000 - Date.now() < 30 * 86400000 ? '<span class="tag">即将到期</span>' : ''}</td>
-          <td>${c.name === subCertName || c.name === tlsCertName ? '<a href="#/domains">切换证书</a>' : `<button class="del" data-delete="${c.id}">删除</button>`}</td>
-        </tr>`).join('') || '<tr><td class="muted" colspan="5">暂无证书。可上传已有的 PEM 文件内容或申请新证书。</td></tr>'}
-        </tbody>
-      </table></div>
+      <p class="muted">ACME 证书默认自动续期，主控每小时检查一次。手动上传的证书需在到期前替换。<a href="#/settings">设置到期通知 ›</a></p>
+      <div data-renewals></div>
+      <details><summary>什么时候续期，续期后需要重启吗？</summary>
+        <p class="muted">证书剩余三分之一有效期时开始自动申请新证书。总有效期不足 10 天时提前一半。失败后自动重试，原证书会保留。</p>
+        <p class="muted">主控直接提供的 HTTPS 在下次新握手时使用同名新证书。续签后会尝试同步使用该证书的节点，可能重启相关服务。有未确认节点或地址变更、上次部署失败的服务器需在<a href="#/inbounds">节点管理</a>复核后再部署。</p>
+      </details>
     </div>
     <div class="card stack">
       <div class="row">
@@ -346,7 +343,7 @@ function certs(root, { api, certs, servers, esc, refresh, toast, tlsCertName, su
         <div><button type="submit" class="pri">上传证书</button></div>
       </form>
       <form class="stack" data-method-panel="acme-http" data-cert="acme-http" hidden>
-        <p class="muted">完整管理节点需要临时监听 TCP 80，且公网能访问该端口。主控会在域名证书到期前 15 天内、IP 证书到期前 2 天内尝试续期。</p>
+        <p class="muted">签发和续期时，完整管理节点需临时监听 TCP 80，且公网能直接访问。短期 IP 证书会在有效期过半时自动续签。</p>
         <div class="grid2">
           <label>验证节点<select name="server_id" required>
             <option value="">${servers.length ? '选择在线节点' : '请先接入节点'}</option>
@@ -363,7 +360,7 @@ function certs(root, { api, certs, servers, esc, refresh, toast, tlsCertName, su
         <div><a href="#/domains">前往域名管理 ›</a></div>
       </div>
       <form class="stack" data-method-panel="acme" data-cert="acme" hidden>
-        <p class="muted">凭据用于修改 DNS 验证记录，主控会保存凭据并在证书到期前 15 天内尝试续期。</p>
+        <p class="muted">主控会保存凭据，用于修改 DNS 验证记录和自动续期。请为该域名保留可用的 DNS 编辑权限。</p>
         <p class="muted" data-credential-hint>此处单独保存凭据。若要复用已连接的 Cloudflare 令牌，请到<a href="#/domains">域名管理</a>申请。</p>
         <div class="grid2">
           <label>DNS 服务商<select name="provider">
@@ -378,15 +375,7 @@ function certs(root, { api, certs, servers, esc, refresh, toast, tlsCertName, su
       </form>
     </div>`
 
-  for (const button of root.querySelectorAll('[data-delete]')) {
-    button.onclick = async () => {
-      const cert = certs.find(c => c.id === Number(button.dataset.delete))
-      if (!confirm(`确定从证书库删除「${cert.name}」？已签发的证书不会因此被吊销。`)) return
-      await api('/api/certs/' + cert.id, { method: 'DELETE' })
-      toast('证书已删除')
-      await refresh()
-    }
-  }
+  mountRenewals(root, { api, certs, servers, toast, tlsCertName, subCertName })
   const provider = root.querySelector('[name=provider]')
   provider.onchange = () => {
     const field = provider.form.elements.creds
@@ -419,7 +408,7 @@ function certs(root, { api, certs, servers, esc, refresh, toast, tlsCertName, su
       const alias = fields.name || fields.domain.toLowerCase().replace(/\.$/, '').replace(/^\*\./, 'wildcard-').replaceAll(':', '-')
       const existing = certs.find(c => c.name === alias)
       if (existing) {
-        if (!confirm(`确定替换「${alias}」的证书和私钥？请确认新证书仍覆盖 ${existing.domain || '原域名'}。`)) return
+        if (!confirm(`确定替换「${alias}」的证书和私钥？请确认新证书仍覆盖 ${existing.domain || '原域名'}。${upload ? '手动上传后需自行更新。' : '新证书将自动续期。'}`)) return
         fields.replace_id = existing.id
       }
       await api('/api/certs' + (upload ? '' : '/' + method), post(fields))

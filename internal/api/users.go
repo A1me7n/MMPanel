@@ -212,6 +212,13 @@ func (a *API) hUserSub(w http.ResponseWriter, r *http.Request) {
 
 // enforceUsers 到期/超额的自动停用，并下发变更
 func (a *API) enforceUsers() {
+	if !a.writes.TryRLock() {
+		return
+	}
+	defer a.writes.RUnlock()
+	if a.updating.Load() {
+		return
+	}
 	list, err := a.st.ListUsers()
 	if err != nil {
 		return

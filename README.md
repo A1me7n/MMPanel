@@ -1,4 +1,6 @@
-# MMPanel · 0.14.0
+# MMPanel · 0.15.0
+
+**0.15.0 新增** [导入分享链接和上游订阅](docs/imports.md)、[VPS 服务与防火墙](docs/vps.md)、[主控在线更新](docs/updates.md)、[证书自动续期与失败重试](docs/renewal.md)。
 
 **0.14.0 新增** [节点一键体检、多台 VPS 批量部署、数据库恢复预检与回退](docs/operations.md)。
 
@@ -62,7 +64,7 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 
 1. 点击「添加并获取安装命令」，或在已有服务器旁点击「安装」。选择一种模式，检查主控地址和脚本后，在对应节点上执行生成的命令。
 2. 自动安装要求节点为 Linux，具备 Bash、curl、sudo 和 systemd。脚本从 `/bin/mmpanel` 获取主控正在使用的程序，主控与节点需要相同的操作系统和 CPU 架构。跨架构部署时请从相同版本源码为节点单独构建。
-3. 回到面板确认服务器在线、接入模式正确，本版 Agent 版本为 `0.14.0`。Agent 首次采样建立计数基线，通常约 5 秒后显示首批指标。
+3. 回到面板确认服务器在线、接入模式正确，本版 Agent 版本为 `0.15.0`。Agent 首次采样建立计数基线，通常约 5 秒后显示首批指标。
 
 **安装命令包含专属令牌。** 每台 VPS 单独登记，同一令牌只运行一个 Agent。轮换令牌会断开原连接，需更新节点凭据并重启服务。切换模式时先停用原 Agent 服务，避免两个进程反复抢占连接。
 
@@ -72,6 +74,7 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 
 总览可切换卡片和列表，按名称、IP、备注搜索，按分组、在线状态或近期到期筛选。点击服务器名称查看详情。暂停页面刷新不会停止 Agent 采样。
 
+- **服务与防火墙**入口在 VPS 详情和服务器管理。检查 Xray、sing-box 和 UFW，默认只读。管理员可在完整 Agent 主机上按需开启已部署节点的 IPv4 UFW 放行与撤销。详见 [VPS 管理](docs/vps.md)。
 - **主机详情**展示 CPU、内存、Swap、系统负载、运行时间、操作系统、内核和架构。磁盘容量只统计根文件系统。
 - **网络**展示网卡累计收发字节、实时上下行速率和 TCP / UDP 在用套接字数。采样过滤回环和常见重复计数的虚拟接口。主控约每 15 秒通过 WebSocket Ping/Pong 测量到 Agent 的往返延迟，在历史曲线中显示有效样本的中位数和 P95。详情中的「一键体检」会按成功部署记录检查监听、防火墙、解析、证书和客户端实际连接。
 - **历史曲线**可选最近 15 分钟、1 小时、24 小时或 7 天，较长区间会抽样显示。Agent 每 5 秒采样，主控按接收时间记录。每条连接在内存中保留最近 180 个点，约 15 分钟，重连后重新积累。每台服务器每分钟最多保存一个样本到 SQLite，保留 7 天。
@@ -92,6 +95,10 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 | WireGuard | 使用内核接口及 `wg-quick`，当前每个入站支持一个 peer |
 | 外部服务 | Snell v4、Snell v5、Snell + ShadowTLS。内置下载地址面向 Linux AMD64，组合模式还会占用相邻的下一端口 |
 
+### 外部节点与上游订阅
+
+已有客户端分享链接时，选择「节点管理 → 导入链接」。整份订阅点击「导入订阅源」并填写 HTTPS 地址，先查看节点预览再保存。到「我的订阅」中自行勾选单条或跟随整个来源。使用 V2Ray 格式导出。现有订阅不会默认带上新导入的外部线路，分享链接也不会写进 VPS 配置。详见[导入指南](docs/imports.md)。
+
 ### 用户、订阅和流量
 
 新建或轮换普通订阅时生成 192 位随机令牌。可为临时设备设置到期时间。普通和用户专属链接共用来源 IP 限流，同一窗口内 60 秒累计 12 次无效尝试后返回 429 并提示等待秒数。详见[订阅泄露与防护](docs/personal-panel.md#如何保护订阅链接)。
@@ -107,18 +114,20 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 
 证书库支持上传 PEM、ACME DNS-01（Cloudflare、阿里云、腾讯云、NameSilo）和节点 HTTP-01（域名或 IP）。HTTP-01 需要完整管理节点在线，且外部可访问其临时监听的 TCP 80 端口。
 
-主控每 24 小时检查 ACME 证书。域名证书在剩余 15 天内尝试续期，短期 IP 证书在剩余 2 天内尝试续期。成功后会尝试向引用该证书的 TLS 入站重新下发。手动上传的证书需自行更新。证书和用户自动任务遇到没有成功记录、节点或地址有未确认修改、上次部署失败时会跳过下发，请及时人工复核并部署。
+主控启动约 1 分钟后首次检查 ACME 证书，此后每小时检查。通常剩余三分之一有效期时开始续期，总有效期不足 10 天时会提前到剩余一半。可单独暂停、立即续期、查看失败原因与下次重试时间。详见[证书续期](docs/renewal.md)。成功后会尝试向引用该证书的 TLS 入站重新下发。手动上传的证书需自行更新。证书和用户自动任务遇到没有成功记录、节点或地址有未确认修改、上次部署失败时会跳过下发，请及时人工复核并部署。
 
 「日志与安全」可查看登录事件和解除 IP 封禁。同一 IP 在 10 分钟内累计登录失败 5 次会被临时封禁 10 分钟。启用 TOTP 后，登录需输入验证器生成的 6 位动态码。
 
 ## 升级、备份与回滚
+
+0.15.0 起可在「在线更新」检查正式版，支持非 root Linux systemd 主控在校验和备份后切换版本。首次从旧版本更新仍需使用安装脚本或替换程序，旧版服务需启用更新配置。详见[在线更新和回退](docs/updates.md)。
 
 1. **备份**时在「系统设置」下载数据库快照，另存当前二进制文件、服务单元、启动参数、节点配置和反向代理配置。数据库含证书私钥、令牌和 DNS 凭据，请加密保存并限制访问。
 2. **升级主控**时用新版本重新构建，停止旧进程，替换程序，沿用原来的 `-data` 路径和监听参数启动。检查登录和服务器列表。旧 Agent 可继续连接，但不会上报新增的系统指标。
 3. **逐台升级 Agent** 时先选一台旧节点，保留原服务器记录和令牌。默认安装的机器可从「服务器管理 → 安装」重新获取原模式的命令并在节点上执行。已有完整 Agent 的机器请选择「完整管理」，无需再安装仅监控服务。确认新版本已连接并能显示指标后再升级其余节点。
 4. **回滚**时停止对应服务，换回备份的二进制和服务配置。若需回退数据库，将升级前快照另存为干净数据目录下的 `mmpanel.db`，用旧版本指向该目录启动。核对数据和节点后再恢复访问，保留升级后的目录以便排查。
 
-如需保留自定义服务单元，可只替换程序。以下示例使用 0.14.0 完整 Agent 的默认路径。先将与节点架构匹配、已核对来源和版本的新程序放在节点当前目录的 `./mmpanel`。旧版可能仍与主控共用同一个文件，请先用 `systemctl cat mmpanel-agent` 检查 `ExecStart`，避免误替换主控。
+如需保留自定义服务单元，可只替换程序。以下示例使用 0.15.0 完整 Agent 的默认路径。先将与节点架构匹配、已核对来源和版本的新程序放在节点当前目录的 `./mmpanel`。旧版可能仍与主控共用同一个文件，请先用 `systemctl cat mmpanel-agent` 检查 `ExecStart`，避免误替换主控。
 
 ```bash
 sudo install -m 0755 ./mmpanel /usr/local/bin/mmpanel-agent.new &&
@@ -165,6 +174,16 @@ sudo journalctl -u mmpanel-agent -n 30 --no-pager
 | POST | `/api/certs/acme`、`/api/certs/acme-http` | DNS-01、HTTP-01 签发证书 |
 | POST | `/api/servers/{id}/diagnose` | 只读体检，选填 `?inbound_id=数字` 限定单一节点 |
 | POST | `/api/servers/{id}/batch-inbounds` | 带 `version` 和 `items` 原子创建单台机器的推荐草稿。部署另行确认 |
+| GET / POST | `/api/imports`、`/api/sources` | 列出或添加外部节点、HTTPS 订阅源 |
+| POST | `/api/imports/preview`、`/api/sources/preview` | 识别单条链接，或抓取并预览上游订阅 |
+| PUT / DELETE | `/api/imports/{id}`、`/api/sources/{id}` | 修改或移除外部节点及来源 |
+| POST | `/api/sources/{id}/refresh` | 手动刷新，失败保留上一次成功的线路 |
+| GET | `/api/servers/{id}/vps` | 读取节点服务和 IPv4 UFW 规则 |
+| POST | `/api/servers/{id}/vps/preview`、`/api/servers/{id}/vps/apply` | 预览并确认节点 UFW 操作 |
+| GET | `/api/update` | 主控版本、平台与更新状态 |
+| POST | `/api/update/check`、`/api/update/apply` | 检查私有仓库正式版，确认校验、备份和安装 |
+| PUT | `/api/certs/{id}/renewal` | 暂停或恢复 ACME 自动续期 |
+| POST | `/api/certs/{id}/renew` | 确认后提交单张证书的续期任务 |
 | GET | `/api/backup/download` | 下载已校验的快照，剔除会话及恢复计划 |
 | GET / POST / DELETE | `/api/backup/restore` | 查看计划、上传文件预检、按计划 ID 取消 |
 | POST | `/api/backup/restore/confirm` | 提交 `id`、`password` 及可选的 `code`，确认在下次启动时导入 |

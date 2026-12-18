@@ -11,13 +11,17 @@ import (
 )
 
 type Entry struct {
-	Spec  xray.InboundSpec `json:"spec"`
-	Addr  string           `json:"addr"`
-	Label string           `json:"label"`
+	Spec        xray.InboundSpec `json:"spec"`
+	Addr        string           `json:"addr"`
+	Label       string           `json:"label"`
+	OriginalURI string           `json:"-"`
 }
 
 // Supports reports whether the selected renderer can emit a proxy for e.
 func Supports(e Entry, format string) bool {
+	if e.OriginalURI != "" {
+		return format == "v2ray"
+	}
 	switch format {
 	case "clash", "mihomo", "clash-meta", "stash", "yaml":
 		return xray.ClashProxy(e.Spec, e.Addr, e.Label) != nil || sb.ClashProxy(e.Spec, e.Addr, e.Label) != nil
@@ -122,6 +126,12 @@ func ClashTemplate(entries []Entry, subName, tmpl string) []byte {
 func V2Ray(entries []Entry) []byte {
 	var lines []string
 	for _, e := range entries {
+		if e.OriginalURI != "" {
+			if validImportText(e.OriginalURI) {
+				lines = append(lines, e.OriginalURI)
+			}
+			continue
+		}
 		l := xray.ShareLink(e.Spec, e.Addr, e.Label)
 		if l == "" {
 			l = sb.ShareLink(e.Spec, e.Addr, e.Label)

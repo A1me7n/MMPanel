@@ -69,6 +69,9 @@ func (a *API) saveSubscription(w http.ResponseWriter, r *http.Request, s *store.
 	var req struct {
 		Name         *string `json:"name"`
 		InboundIDs   []int64 `json:"inbound_ids"`
+		ImportIDs    []int64 `json:"import_ids"`
+		SourceIDs    []int64 `json:"source_ids"`
+		ImportsOnly  *bool   `json:"imports_only"`
 		TrafficLimit *int64  `json:"traffic_limit"`
 		ExpireAt     *int64  `json:"expire_at"`
 		DeployedOnly *bool   `json:"deployed_only"`
@@ -94,6 +97,65 @@ func (a *API) saveSubscription(w http.ResponseWriter, r *http.Request, s *store.
 		}
 		b, _ := json.Marshal(req.InboundIDs)
 		s.InboundIDs = string(b)
+	}
+	for _, scope := range []struct {
+		ids    []int64
+		raw    *string
+		limit  int
+		source bool
+		label  string
+	}{
+		{req.ImportIDs, &s.ImportIDs, 256, false, "外部节点"},
+		{req.SourceIDs, &s.SourceIDs, 16, true, "订阅源"},
+	} {
+		if scope.ids == nil {
+			continue
+		}
+		if len(scope.ids) > scope.limit {
+			writeErr(w, 400, fmt.Sprintf("每条订阅最多选择 %d 个%s", scope.limit, scope.label))
+			return
+		}
+		var old []int64
+		_ = json.Unmarshal([]byte(*scope.raw), &old)
+		allowed := map[int64]bool{}
+		for _, id := range old {
+			allowed[id] = true
+		}
+		seen := map[int64]bool{}
+		for _, id := range scope.ids {
+			if id <= 0 || seen[id] {
+				writeErr(w, 400, scope.label+"编号无效或重复")
+				return
+			}
+			if !allowed[id] {
+				var present bool
+				if scope.source {
+					x, err := a.st.GetSource(id)
+					present = err == nil && x != nil
+				} else {
+					x, err := a.st.GetImport(id)
+					present = err == nil && x != nil
+				}
+				if !present {
+					writeErr(w, 400, scope.label+"不存在，请刷新后重选")
+					return
+				}
+			}
+			seen[id] = true
+		}
+		b, _ := json.Marshal(scope.ids)
+		*scope.raw = string(b)
+	}
+	if req.ImportsOnly != nil {
+		s.ImportsOnly = *req.ImportsOnly
+	}
+	if s.ImportsOnly {
+		var ids, sources []int64
+		if (s.ImportIDs != "" && json.Unmarshal([]byte(s.ImportIDs), &ids) != nil) || (s.SourceIDs != "" && json.Unmarshal([]byte(s.SourceIDs), &sources) != nil) || len(ids)+len(sources) == 0 {
+			writeErr(w, 400, "仅订阅外部节点时请至少选择一个外部节点或订阅源")
+			return
+		}
+		s.InboundIDs = "[]"
 	}
 	if req.DeployedOnly != nil {
 		s.DeployedOnly = *req.DeployedOnly
@@ -356,6 +418,10 @@ func (a *API) hSub(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "quota exceeded", 403)
 		return
 	}
+	if s.ImportsOnly && sniffFormat(r) != "v2ray" {
+		http.Error(w, "external links require format=v2ray", http.StatusUnprocessableEntity)
+		return
+	}
 	a.writeSub(w, r, p.Entries, s.Name, p.Used, s.TrafficLimit, s.ExpireAt, s.TemplateID)
 }
 
@@ -378,7 +444,7 @@ func (a *API) hPreviewSub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := map[string]any{"ok": true, "format": format, "nodes": p.Nodes, "used": p.Used}
-	if r.URL.Query().Get("nodes_only") != "1" {
+	if r.URL.Query().Get("nodes_only") != "1" && (!s.ImportsOnly || format == "v2ray") {
 		content, _ := a.renderSub(p.Entries, s.Name, format, s.TemplateID)
 		resp["content"] = string(content)
 	}

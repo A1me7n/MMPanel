@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"strconv"
 )
 
 const SavedCloudflareCredentials = `{"cf_saved":"1"}`
@@ -11,6 +12,51 @@ var (
 	ErrCertificateChanged = errors.New("同名证书已变更，请刷新列表并重新核对")
 	ErrCertificateInUse   = errors.New("证书正在被主控、订阅、节点草稿或最近成功部署的配置使用，请先切换证书并完成部署")
 )
+
+func renewalKey(id int64) string {
+	return "cert_renewal_" + strconv.FormatInt(id, 10)
+}
+
+// The scheduler uses the public leaf to compute the renewal window. Do not
+// load any private keys or DNS credentials into a certificate list.
+type CertificateRenewalInput struct {
+	Cert
+	Chain       []byte `json:"-"`
+	State       string `json:"-"`
+	HasMetadata bool   `json:"-"`
+	MissingCF   bool   `json:"-"`
+}
+
+func (s *Store) CertificateRenewals(id int64) ([]CertificateRenewalInput, error) {
+	rows, err := s.db.Query(`SELECT c.id,c.name,c.domain,c.source,c.provider,c.not_after,c.created_at,
+		c.cert_pem,coalesce(p.value,''),m.cert_name IS NOT NULL,
+		CASE WHEN m.provider='cloudflare' AND json_valid(m.creds)
+			THEN coalesce(json_extract(m.creds,'$.cf_saved')='1',0)
+				AND NOT EXISTS (SELECT 1 FROM settings WHERE key='cf_api_token' AND value<>'')
+			ELSE 0 END
+		FROM certs AS c
+		LEFT JOIN settings AS p ON p.key='cert_renewal_' || c.id
+		LEFT JOIN acme_meta AS m ON m.cert_name=c.name AND m.domain=c.domain AND m.provider=c.provider
+		WHERE ?=0 OR c.id=? ORDER BY c.id`, id, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var entries []CertificateRenewalInput
+	for rows.Next() {
+		var e CertificateRenewalInput
+		if err := rows.Scan(&e.ID, &e.Name, &e.Domain, &e.Source, &e.Provider, &e.NotAfter, &e.CreatedAt,
+			&e.Chain, &e.State, &e.HasMetadata, &e.MissingCF); err != nil {
+			return nil, err
+		}
+		entries = append(entries, e)
+	}
+	return entries, rows.Err()
+}
+
+func (s *Store) SetCertificateRenewal(id int64, state string) error {
+	return s.SetSetting(renewalKey(id), state)
+}
 
 // SaveCertificate compares the previously inspected version inside the write
 // transaction. A slow ACME request must not undo a deletion or newer upload.
@@ -33,6 +79,12 @@ func (s *Store) SaveCertificate(c, expected *Cert, meta *ACMEMeta) error {
 	}
 	if err := upsertCert(tx, c); err != nil {
 		return err
+	}
+	if previous != nil && (c.Source == "upload" || meta != nil) {
+		// A fresh order or upload replaces the old renewal policy and history.
+		if _, err = tx.Exec("DELETE FROM settings WHERE key=?", renewalKey(previous.ID)); err != nil {
+			return err
+		}
 	}
 	switch {
 	case c.Source == "upload":
@@ -82,6 +134,9 @@ func (s *Store) DeleteCert(id int64) error {
 		return err
 	}
 	if _, err = tx.Exec("DELETE FROM certs WHERE id=?", id); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("DELETE FROM settings WHERE key=?", renewalKey(id)); err != nil {
 		return err
 	}
 	return tx.Commit()

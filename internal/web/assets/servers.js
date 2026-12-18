@@ -1,6 +1,7 @@
 import {api, esc, formDialog, modal, toast, copyText, icon} from './ui.js'
 import {reviewDeployment} from './nodes.js'
 import {diagnose} from './diagnostics.js'
+import {manageVPS} from './vps.js'
 
 const endpoint = id => '/api/servers/'+id
 const post = {method:'POST'}
@@ -77,6 +78,7 @@ export async function serverAction(action,s,groups,refresh) {
     return
   }
   if (action === 'diagnose') return diagnose(s.id)
+  if (action === 'manage-vps') return manageVPS(s)
   if (action === 'deploy') return reviewDeployment(s,refresh)
   if (action !== 'traffic') return
   const d = await api(path+'/'+action,post)
@@ -88,6 +90,7 @@ export function actions(s,full = false) {
   const button = (op,label,cls='') => `<button data-action="${op}" class="${cls}">${label}</button>`
   return `<div class="row actions" data-server="${s.id}">
     ${button('edit','编辑')}${button('install','安装')}
+    ${!s.monitor_only ? button('manage-vps','服务与防火墙') : ''}
     ${full && !s.monitor_only ? button('diagnose','一键体检') : ''}
     ${full && s.online && !s.monitor_only ? button('traffic','拉取流量') : ''}
     ${!s.monitor_only ? button('deploy','复核部署') : ''}

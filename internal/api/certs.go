@@ -38,13 +38,16 @@ import (
 var acmeMu sync.Mutex
 
 func (a *API) hListCerts(w http.ResponseWriter, r *http.Request) {
-	list, err := a.st.ListCerts()
+	list, err := a.renewalEntries(0)
 	if err != nil {
 		writeErr(w, 500, "读取证书列表失败")
 		return
 	}
-	if list == nil {
-		list = []store.Cert{}
+	for _, item := range list {
+		if s := item.Renewal; s != nil && s.Busy {
+			// Hide the recovery message while the order is still in flight.
+			s.LastError = ""
+		}
 	}
 	writeJSON(w, map[string]any{"ok": true, "data": list, "tls_cert_name": a.st.GetSetting("tls_cert_name"), "subscription_tls_cert": a.st.GetSetting(subCertKey)})
 }
@@ -239,11 +242,21 @@ func (a *API) hUploadCert(w http.ResponseWriter, r *http.Request) {
 	}
 	c := &store.Cert{Name: req.Name, Domain: req.Domain, CertPEM: req.CertPEM, KeyPEM: req.KeyPEM, Source: "upload"}
 	if prev, ok := a.checkCertTarget(w, c, req.ReplaceID); ok {
+		if prev != nil {
+			if !a.reserveCert(w, prev.ID) {
+				return
+			}
+			defer a.renewals.Delete(prev.ID)
+		}
 		a.saveCheckedCert(w, c, prev, nil)
 	}
 }
 
 func (a *API) hDeleteCert(w http.ResponseWriter, r *http.Request) {
+	if !a.reserveCert(w, idParam(r)) {
+		return
+	}
+	defer a.renewals.Delete(idParam(r))
 	a.bindingsMu.Lock()
 	defer a.bindingsMu.Unlock()
 	switch err := a.st.DeleteCert(idParam(r)); {
@@ -493,6 +506,12 @@ func (a *API) requestCert(w http.ResponseWriter, req issueRequest, savedCF bool)
 	if !ok {
 		return
 	}
+	if prev != nil {
+		if !a.reserveCert(w, prev.ID) {
+			return
+		}
+		defer a.renewals.Delete(prev.ID)
+	}
 	if prev != nil && prev.Domain != "" && !strings.EqualFold(prev.Domain, domain) {
 		// Each ACME order here contains exactly one DNS name or IP address.
 		if !certCovers(&x509.Certificate{DNSNames: []string{domain}}, prev.Domain) {
@@ -519,14 +538,6 @@ func (a *API) requestCert(w http.ResponseWriter, req issueRequest, savedCF bool)
 		return
 	}
 	a.saveCheckedCert(w, c, prev, meta)
-}
-
-func (a *API) acmeRenewLoop() {
-	t := time.NewTicker(24 * time.Hour)
-	defer t.Stop()
-	for range t.C {
-		a.renewCerts()
-	}
 }
 
 func (a *API) renewalCredentials(meta *store.ACMEMeta) (map[string]string, error) {
@@ -587,41 +598,14 @@ func (a *API) renewOne(item store.Cert) error {
 	return nil
 }
 
-func (a *API) renewCerts() {
-	list, err := a.st.ListCerts()
-	if err != nil {
-		return
-	}
-	now := time.Now().Unix()
-	for _, c := range list {
-		if c.NotAfter == 0 || c.Source != "acme" && c.Source != "acme-http" {
-			continue
-		}
-		// Only the IP profile uses short-lived certificates.
-		days := int64(15)
-		if c.Source == "acme-http" && net.ParseIP(c.Domain) != nil {
-			days = 2
-		}
-		if c.NotAfter-now > days*86400 {
-			continue
-		}
-		if err := a.renewOne(c); err != nil {
-			a.notify("⚠️ MMPanel: 证书 " + c.Name + " 自动续期失败，" + err.Error())
-			continue
-		}
-		if !a.redeployCertUsers(c.Name) {
-			a.notify("⚠️ MMPanel: 证书 " + c.Name + " 已续期，部分节点未同步，请复核并重新部署")
-			continue
-		}
-		a.notify("🔁 MMPanel: 证书 " + c.Name + " 已自动续期")
-	}
-}
-
-func (a *API) redeployCertUsers(certName string) bool {
+// before limits follow-up warnings to hosts that have not acknowledged
+// another deployment since the renewal. Zero matches all applied versions.
+func (a *API) deployedCertUsers(certName string, before int64) ([]int64, bool) {
 	servers, err := a.st.ListServers()
 	if err != nil {
-		return false
+		return nil, false
 	}
+	var users []int64
 	ok := true
 	for _, sv := range servers {
 		// The current draft may no longer reference the certificate, but an
@@ -631,16 +615,24 @@ func (a *API) redeployCertUsers(certName string) bool {
 			ok = false
 			continue
 		}
-		if deployed == nil {
+		if deployed == nil || before > 0 && deployed.AppliedAt >= before {
 			continue
 		}
 		for _, in := range deployed.Inbounds {
 			if in.Enabled && in.Security == "tls" && buildSpec(in).CertName == certName {
-				if _, err := a.redeployApplied(sv.ID); err != nil {
-					ok = false
-				}
+				users = append(users, sv.ID)
 				break
 			}
+		}
+	}
+	return users, ok
+}
+
+func (a *API) redeployCertUsers(certName string) bool {
+	users, ok := a.deployedCertUsers(certName, 0)
+	for _, id := range users {
+		if _, err := a.redeployApplied(id); err != nil {
+			ok = false
 		}
 	}
 	return ok

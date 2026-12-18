@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"mmpanel/internal/store"
 )
 
 // tgNotify 发 Telegram 通知（没配置则静默）
@@ -109,22 +107,25 @@ func (a *API) hTestNotify(w http.ResponseWriter, r *http.Request) {
 // certExpiryLoop 每天检查一次证书到期
 func (a *API) certExpiryLoop() {
 	check := func() {
-		list, err := a.st.ListCerts()
+		list, err := a.renewalEntries(0)
 		if err != nil {
 			return
 		}
 		now := time.Now().Unix()
 		for _, c := range list {
-			if c.NotAfter > 0 && c.NotAfter-now < 7*86400 && c.NotAfter > now {
-				a.tgNotify(fmt.Sprintf("⚠️ MMPanel: 证书 %s (%s) 将在 %d 天后过期", c.Name, c.Domain, (c.NotAfter-now)/86400))
+			if c.NotAfter > 0 && now >= c.WarnAt {
+				remaining := "已过期"
+				if c.NotAfter > now {
+					remaining = fmt.Sprintf("将在 %d 小时内过期", (c.NotAfter-now+3599)/3600)
+				}
+				a.notify(fmt.Sprintf("⚠️ MMPanel 证书「%s」%s，请检查证书管理中的续期状态", c.Name, remaining))
 			}
 		}
 	}
 	check()
 	t := time.NewTicker(24 * time.Hour)
+	defer t.Stop()
 	for range t.C {
 		check()
 	}
 }
-
-var _ = store.Cert{}

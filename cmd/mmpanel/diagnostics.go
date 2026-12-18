@@ -23,6 +23,7 @@ const (
 type socketStatus struct {
 	external, loopback int
 	v6Wildcard         bool
+	ownership          *socketOwnership
 }
 
 func diagnoseListeners(ports []api.DiagnosticPort) []api.ListenerCheck {
@@ -146,6 +147,9 @@ func readSockets(proc fs.FS, network string, family int, sockets map[api.Diagnos
 			binary.NativeEndian.PutUint32(raw[i/2:], uint32(word))
 		}
 		ip, _ := netip.AddrFromSlice(raw[:len(addr)/2])
+		if s.ownership != nil {
+			s.ownership.observe(ip, fields)
+		}
 		fam := family
 		if ip.Is4In6() {
 			fam = family4

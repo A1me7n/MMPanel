@@ -1,0 +1,42 @@
+dialog:has(.src-editor) { width:min(610px,94vw);overflow-wrap:anywhere }
+.src-editor .error:empty { display:none }
+.src-editor .grid2 { gap:12px }
+.src-editor [data-preview] { border-top:1px solid var(--line);padding-top:14px;gap:9px }
+.src-preview { margin:0;list-style:none;padding:0 12px;max-height:min(34svh,300px);overflow:auto;background:var(--soft);border-radius:10px }
+.src-preview li { display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;font-size:13px }
+.src-preview li+li { border-top:1px solid var(--line) }
+.src-preview small { display:block }
+.src-preview li>small { text-align:right;max-width:44%;flex-shrink:0 }
+.src-heading { display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px 16px;overflow-wrap:anywhere }
+.src-title { flex:1 1 290px;min-width:0 }
+.src-title p { margin-top:6px }
+.src-heading>p { flex-basis:100%;margin:0 }
+.src-heading .warn { color:var(--red) }
+.src-actions { gap:6px }
+.src-actions button { padding:6px 10px }
+.src-actions button.del { color:var(--red) }
+.src-actions button:disabled { cursor:not-allowed }
+.src-actions .icon { width:14px;height:14px }
+.src-directory [data-src] { padding:14px 0 4px;margin-top:12px;border-top:1px solid var(--line) }
+.src-group .src-heading { padding:18px 21px }
+.src-group .src-title strong { font-size:16px }
+.src-group details summary { font-size:13px;border-top:1px solid var(--line);padding:12px 21px;margin-bottom:0 }
+.src-group .nd-node+.nd-node { border-top:1px solid var(--line) }
+.src-group footer a { margin-right:10px }
+.src-follow { display:grid;gap:7px;padding:12px 14px;margin-bottom:6px;background:var(--soft);border-radius:10px }
+.src-follow label { cursor:pointer;overflow-wrap:anywhere }
+.src-follow input { margin:0 }
+.src-follow small { margin-left:auto;flex-shrink:0 }
+.src-follow label:has(:checked) { color:var(--primary) }
+@container (max-width:565px) {
+  .nd-create:has([data-source-op]) { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px }
+  .nd-create a { grid-column:1/-1 }
+  .src-group .src-heading,.src-group details summary { padding:14px 15px }
+}
+@media(max-width:660px) {
+  .sub-tools:has(.src-tools) .sub-base { width:100%;max-width:100%;flex:0 0 100% }
+  .src-tools { width:100% }
+  .src-tools button { flex:1 }
+  .src-editor .grid2 { grid-template-columns:minmax(0,1fr) }
+  .src-actions button { padding-inline:8px }
+}

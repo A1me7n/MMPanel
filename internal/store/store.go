@@ -53,6 +53,9 @@ type Subscription struct {
 	Name         string `json:"name"`
 	Token        string `json:"token,omitempty"`
 	InboundIDs   string `json:"inbound_ids"` // JSON []
+	ImportIDs    string `json:"import_ids"`  // Always opt in to individual external links.
+	SourceIDs    string `json:"source_ids"`
+	ImportsOnly  bool   `json:"imports_only"`
 	TrafficLimit int64  `json:"traffic_limit"`
 	ExpireAt     int64  `json:"expire_at"`
 	CreatedAt    int64  `json:"created_at"`
@@ -114,11 +117,36 @@ CREATE TABLE IF NOT EXISTS inbounds (
   down INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS subscription_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  url TEXT UNIQUE NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  interval_hours INTEGER NOT NULL DEFAULT 0,
+  last_try INTEGER NOT NULL DEFAULT 0,
+  last_success INTEGER NOT NULL DEFAULT 0,
+  next_refresh INTEGER NOT NULL DEFAULT 0,
+  skipped INTEGER NOT NULL DEFAULT 0,
+  failures INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS imported_nodes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  link TEXT NOT NULL,
+  fingerprint TEXT UNIQUE NOT NULL,
+  source_id INTEGER NOT NULL DEFAULT 0,
+  source_pos INTEGER NOT NULL DEFAULT 0,
+  enabled INTEGER NOT NULL DEFAULT 1
+);
 CREATE TABLE IF NOT EXISTS subscriptions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   token TEXT UNIQUE NOT NULL,
   inbound_ids TEXT NOT NULL DEFAULT '[]',
+  import_ids TEXT NOT NULL DEFAULT '[]',
+  source_ids TEXT NOT NULL DEFAULT '[]',
+  imports_only INTEGER NOT NULL DEFAULT 0,
   deployed_only INTEGER NOT NULL DEFAULT 0,
   template_id INTEGER NOT NULL DEFAULT 0,
   traffic_limit INTEGER NOT NULL DEFAULT 0,
@@ -232,6 +260,11 @@ func Open(path string) (*Store, error) {
 		{"users", "last_reset_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"subscriptions", "deployed_only", "INTEGER NOT NULL DEFAULT 0"},
 		{"subscriptions", "template_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"subscriptions", "import_ids", "TEXT NOT NULL DEFAULT '[]'"},
+		{"subscriptions", "source_ids", "TEXT NOT NULL DEFAULT '[]'"},
+		{"imported_nodes", "source_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"imported_nodes", "source_pos", "INTEGER NOT NULL DEFAULT 0"},
+		{"subscriptions", "imports_only", "INTEGER NOT NULL DEFAULT 0"},
 		{"server_meta", "monitor_only", "INTEGER NOT NULL DEFAULT 0"},
 		{"server_meta", "node_domain", "TEXT NOT NULL DEFAULT ''"},
 	} {
@@ -244,6 +277,10 @@ func Open(path string) (*Store, error) {
 			db.Close()
 			return nil, fmt.Errorf("migrate %s.%s: %w", column.table, column.name, err)
 		}
+	}
+	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS import_source ON imported_nodes(source_id,source_pos)"); err != nil {
+		db.Close()
+		return nil, err
 	}
 	return s, nil
 }

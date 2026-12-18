@@ -23,6 +23,7 @@ import (
 	"mmpanel/internal/api"
 	"mmpanel/internal/monitor"
 	"mmpanel/internal/store"
+	"mmpanel/internal/update"
 )
 
 const agentVersion = api.Version
@@ -57,6 +58,10 @@ func runMaster(args []string) {
 		log.Fatalf("无法独占主控数据目录，请检查是否已有实例运行: %v", err)
 	}
 	defer lock.Close()
+	ready, err := update.Start(dbPath, api.Version)
+	if err != nil {
+		log.Fatalf("无法启动更新版主控: %v", err)
+	}
 	st, err := store.Open(dbPath)
 	if err != nil {
 		log.Fatalf("打开数据库失败: %v", err)
@@ -73,6 +78,7 @@ func runMaster(args []string) {
 		fmt.Printf("\n=== MMPanel 首次启动 ===\n用户名: %s\n密码:   %s\n（请登录后尽快修改）\n\n", *adminUser, pw)
 	}
 	a := api.New(st, dbPath)
+	a.OnReady = ready
 	addr := net.JoinHostPort(*bind, fmt.Sprint(*port))
 	if err := a.ServePanel(addr, strings.TrimSpace(*edge)); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
@@ -347,7 +353,8 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 		_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		return c.WriteJSON(msg)
 	}
-	if err := send(map[string]any{"type": "hello", "version": agentVersion, "monitor_only": watch, "diagnostics": !watch}); err != nil {
+	manager := newVPSManager(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc)
+	if err := send(map[string]any{"type": "hello", "version": agentVersion, "monitor_only": watch, "diagnostics": !watch, "vps_management": !watch && manager != nil}); err != nil {
 		return err
 	}
 	done := make(chan struct{})
@@ -396,6 +403,7 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 			Ext       []agentExt           `json:"ext"`
 			Files     []agentFile          `json:"files"`
 			Ports     []api.DiagnosticPort `json:"ports"`
+			VPS       *api.VPSRequest      `json:"vps"`
 		}
 		if err := c.ReadJSON(&m); err != nil {
 			return err
@@ -407,6 +415,9 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 			continue
 		}
 		switch m.Type {
+		case "vps":
+			result := manager.handle(m.VPS)
+			_ = send(map[string]any{"type": "vps", "id": m.ID, "ok": result.Error == "", "vps": result})
 		case "diagnostics":
 			if len(m.Ports) == 0 || len(m.Ports) > 64 {
 				_ = send(map[string]any{"type": "diagnostics", "id": m.ID, "ok": false})
@@ -414,6 +425,9 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 			}
 			_ = send(map[string]any{"type": "diagnostics", "id": m.ID, "ok": true, "checks": diagnoseListeners(m.Ports)})
 		case "apply":
+			if manager != nil {
+				manager.pending = nil
+			}
 			msg, err := applyConfig(cfgPath, svc, sbCfgPath, sbSvc, m.Files, m.Config, m.SingBox, m.WireGuard, m.Ext)
 			_ = send(map[string]any{"type": "result", "id": m.ID, "ok": err == nil, "msg": msg})
 		case "status":

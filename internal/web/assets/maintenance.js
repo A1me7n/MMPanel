@@ -4,11 +4,11 @@ import { deploymentBadge, reviewDeployment } from './nodes.js'
 const moment = at => new Date(at*1000).toLocaleString('zh-CN',{hour12:false})
 const byDate = (a,b) => a.not_after-b.not_after
 
-export function renderMaintenance(host,{servers,certs,deployments,refresh}) {
+export function renderMaintenance(host,{servers,certs,deployments,sources=[],refresh}) {
   const plans = new Map(deployments.map(d=>[d.server_id,d]))
   const now = Date.now()/1000
   const near = (at,days) => at && at-now<=days*86400
-  const due = certs.filter(c=>near(c.not_after,30)).sort(byDate)
+  const due = certs.filter(c=>c.not_after && now >= c.warn_at).sort(byDate)
   const notices = []
   const events = []
   for (const s of servers) {
@@ -22,13 +22,24 @@ export function renderMaintenance(host,{servers,certs,deployments,refresh}) {
       notices.push([s.name,d.applied_version?'有未部署的修改':'首次部署前请核对远端配置',nodes,'复核变更'])
     for (const item of d.history || []) events.push({...item,server:s})
   }
-  for (const c of due) notices.push([c.name, '证书'+(c.not_after<now?'已到期':'即将到期')+' · '+moment(c.not_after),'#/certs','查看证书'])
+  for (const c of certs.slice().sort(byDate)) {
+    const s = c.renewal
+    const text = !s?.busy && (s?.problem || s?.last_error)
+    if (text) notices.push([c.name, text,'#/certs','检查续期'])
+    else if (due.includes(c)) notices.push([c.name, '证书'+(c.not_after<=now?'已过期':'即将到期')+' · '+moment(c.not_after),'#/certs','查看证书'])
+    if (s?.review_nodes) notices.push([c.name, '上次续期有节点未能同步，请核对部署记录','#/inbounds','查看节点'])
+  }
+  for (const source of sources) {
+    if (source.enabled && source.error) {
+      notices.push([source.name,'订阅源刷新失败，已保留上次成功的节点。'+source.error,'#/subs','检查订阅源'])
+    }
+  }
   events.sort((a,b)=>b.at-a.at)
   const header=(name,count)=>`<div class="between"><h2>${name}</h2><span class="tag">${count}</span></div>`
   const quiet=message=>`<p class="muted">${message}</p>`
   host.innerHTML=`<section class="stack care">
     <div class="between">
-      <p class="muted">检查最近的部署、服务器状态和证书有效期。</p>
+      <p class="muted">检查最近的部署、服务器状态、证书和订阅源。</p>
       <div class="row"><a href="#/settings">通知设置 ${icon('next')}</a><a class="care-download" href="/api/backup/download" title="备份含私密凭据，请妥善保管" download>${icon('down')} 下载数据库备份</a></div>
     </div>
     <div class="grid2">
@@ -48,7 +59,7 @@ export function renderMaintenance(host,{servers,certs,deployments,refresh}) {
             ${s.monitor_only ? `<span class="tag">仅监控</span>` : `<a href="#/inbounds/${s.id}">${d?.enabled_count || d?.applied_at || d?.error ? deploymentBadge(d) : '配置节点'} ${icon('next')}</a>`}
           </div>`
         }).join('') || '<a href="#/servers">接入服务器</a>'}</div>
-        <a href="#/certs">${icon('certs')} 证书 ${certs.length} 张 · 30 天内到期或过期 ${due.length} 张 ${icon('next')}</a>
+        <a href="#/certs">${icon('certs')} 证书 ${certs.length} 张 · 临近到期或已过期 ${due.length} 张 ${icon('next')}</a>
       </article>
     </div>
     <article class="card stack">

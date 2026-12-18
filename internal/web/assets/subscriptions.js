@@ -1,4 +1,5 @@
 import { formDialog, modal } from './ui.js'
+import { sourceAction, sourceHeading } from './sources.js'
 
 const endpoint = '/api/subscriptions'
 const formats = [
@@ -9,12 +10,12 @@ const formatOptions = formats.map(([key, label]) => `<option value="${key}">${la
 const qrIcon = `<svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 13v4h3v4M21 13v4h-4M13 21h1M21 20v2"/></svg>`
 const copyIcon = `<svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></svg>`
 
-function scopeIDs(sub) {
-  const ids = sub.inbound_ids
+function scopeIDs(sub, key='inbound_ids') {
+  const ids = sub[key]
   return (typeof ids === 'string' ? JSON.parse(ids || '[]') : ids) || []
 }
 
-function chooseNodes(root, ids, { inbounds, serverNames, deployments = [], esc, icon }) {
+function chooseNodes(root, ids, { inbounds, serverNames, deployments = [], esc, icon, followed }) {
   const changes = new Map()
   for (const server of deployments) {
     for (const change of server.changes || []) changes.set(change.id, change.kind)
@@ -37,7 +38,7 @@ function chooseNodes(root, ids, { inbounds, serverNames, deployments = [], esc, 
   const selected = new Set(ids)
   root.innerHTML = `
     <div class="sub-find">
-      <label class="search">${icon('search')}<input type="search" aria-label="搜索节点" placeholder="搜索服务器或节点"></label>
+      <label class="search">${icon('search')}<input type="search" aria-label="${followed?'搜索外部节点':'搜索节点'}" placeholder="${followed?'搜索来源或节点':'搜索服务器或节点'}"></label>
       <span class="muted" data-count aria-live="polite"></span>
     </div>
     <div class="sub-picker">
@@ -55,7 +56,8 @@ function chooseNodes(root, ids, { inbounds, serverNames, deployments = [], esc, 
   }
   const choices = el => [...el.querySelectorAll('input[data-node]')]
   function sync() {
-    root.querySelector('[data-count]').textContent = `已选 ${selected.size} 个节点`
+    const count = [...selected].filter(id => !followed?.has(nodes.get(id)?.server_id)).length
+    root.querySelector('[data-count]').textContent = `已选 ${count} 个节点`
     check(all, choices(list))
     for (const group of list.children) {
       const box = group.querySelector('[data-group]')
@@ -65,7 +67,8 @@ function chooseNodes(root, ids, { inbounds, serverNames, deployments = [], esc, 
   function filter() {
     const q = search.value.trim().toLowerCase()
     list.innerHTML = [...groups].map(([serverID, entries]) => {
-      const name = serverNames.get(serverID) || '原服务器不可用'
+      if (followed?.has(serverID)) return ''
+      const name = serverNames.get(serverID) || (followed?'已移除的外部节点':'原服务器不可用')
       const matching = entries.filter(n => [name, n.name, n.protocol, n.port].join(' ').toLowerCase().includes(q))
       if (!matching.length) return ''
       return `<section>
@@ -76,7 +79,7 @@ function chooseNodes(root, ids, { inbounds, serverNames, deployments = [], esc, 
           <small>${n.removed ? '已移除' : state(n) + esc(n.protocol) + ' · ' + n.port}</small>
         </label>`).join('')}
       </section>`
-    }).join('') || `<p class="muted">${q ? '没有匹配的节点' : '暂无节点，请先添加节点'}</p>`
+    }).join('') || `<p class="muted">${q ? '没有匹配的节点' : followed?.size ? '已整组跟随的节点无需重复选择' : '暂无节点，请先添加节点'}</p>`
     sync()
   }
   root.onchange = e => {
@@ -104,8 +107,16 @@ function localTime(seconds) {
 }
 
 function editSubscription(item, ctx) {
-  const { api, esc, toast, refresh, templates = [] } = ctx
+  const { api, esc, toast, refresh, templates = [], sources = [], imports = [] } = ctx
   const ids = scopeIDs(item)
+  const importIDs = scopeIDs(item, 'import_ids')
+  const followed = new Set(scopeIDs(item, 'source_ids'))
+  const sourceChoices = new Map(sources.map(s=>[s.id,s]))
+  for (const id of followed) {
+    if (!sourceChoices.has(id)) sourceChoices.set(id,{id,name:'已移除的订阅源 #'+id,removed:true})
+  }
+  const hasImports = imports.length || importIDs.length || sourceChoices.size || item.imports_only
+  const importsOnly = item.imports_only || (!item.id && hasImports && !ctx.inbounds.length)
   const deployed = item.deployed_only ?? !item.id
   const originalTime=localTime(item.expire_at)
   const choices = [...templates]
@@ -115,24 +126,38 @@ function editSubscription(item, ctx) {
   const box = formDialog(item.id ? '编辑订阅' : '新建订阅', `
     <div class="sub-fields">
       <label>订阅名称<input name="name" value="${esc(item.name)}" required placeholder="例如 日常、备用、测试" autocomplete="off"></label>
-      <label>Clash 模板<select name="template">
+      <label data-template>Clash 模板<select name="template">
         <option value="0">使用全局默认模板</option>
         ${choices.map(t => `<option value="${t.id}" ${item.template_id === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}
       </select></label>
     </div>
-    <fieldset class="sub-switch">
-      <legend>发布版本</legend>
+    <fieldset class="sub-switch" data-managed>
+      <legend>托管节点发布版本</legend>
       <label><input type="radio" name="source" value="live" ${deployed ? 'checked' : ''}>已部署版</label>
       <label><input type="radio" name="source" value="draft" ${deployed ? '' : 'checked'}>当前草稿</label>
       <p data-explain></p>
     </fieldset>
-    <fieldset class="sub-switch">
-      <legend>节点范围</legend>
-      <label><input type="radio" name="scope" value="all" ${ids.length ? '' : 'checked'}>动态全部</label>
+    <fieldset class="sub-switch sub-scope">
+      <legend>托管节点范围</legend>
+      <label><input type="radio" name="scope" value="all" ${ids.length || importsOnly ? '' : 'checked'}>动态全部</label>
       <label><input type="radio" name="scope" value="fixed" ${ids.length ? 'checked' : ''}>手动选择</label>
+      ${hasImports ? `<label><input type="radio" name="scope" value="none" ${importsOnly ? 'checked' : ''}>仅外部节点</label>` : ''}
       <p class="muted" data-scope></p>
     </fieldset>
     <div data-picker></div>
+    ${hasImports ? `<section class="sub-imports">
+      <strong>外部节点 · 使用 V2Ray 格式</strong>
+      <p class="muted">勾选的外部节点立即生效，不计入 VPS 流量。其他输出格式仅提供托管节点。</p>
+      ${sourceChoices.size ? `<div class="src-follow">
+        <strong>整组跟随订阅源</strong>
+        <p class="muted">自动加入该来源以后新增的节点。取消整组跟随后，可在下方选择单条。</p>
+        ${[...sourceChoices.values()].map(s=>`<label>
+          <input type="checkbox" data-follow="${s.id}" ${followed.has(s.id)?'checked':''}>
+          <span>${esc(s.name)}</span><small>${s.removed?'已移除':s.enabled?s.count+' 个节点':'已停用'}</small>
+        </label>`).join('')}
+      </div><strong>按条选择</strong>` : ''}
+      <div data-import-picker></div>
+    </section>` : ''}
     <label>链接到期时间（可选）<input name="expires" type="datetime-local" step="1" value="${originalTime}">
       <small>按当前设备时间，留空长期有效。到期只会停止更新，已导入的节点仍可使用。</small>
     </label>
@@ -141,10 +166,14 @@ function editSubscription(item, ctx) {
       const nameValue = name.trim()
       if (!nameValue) throw Error('请填写订阅名称')
       if (scope === 'fixed' && !selected.size) throw Error('请至少选择一个节点，或使用动态全部')
+      const individual = [...external].filter(id=>!followed.has(importSources.get(id)))
+      if (scope === 'none' && !individual.length && !followed.size) throw Error('请至少选择一个外部节点或订阅源')
+      if (individual.length>256 || followed.size>16) throw Error('每条订阅最多选择 256 个单独节点和 16 个订阅源')
       const at=expires ? Math.trunc(new Date(expires).getTime()/1000) : 0
       if (!Number.isFinite(at) || (expires && at!==item.expire_at && at*1000<=Date.now())) throw Error('请选择将来的到期时间，或留空长期使用')
       const body = {
         name: nameValue, template_id:Number(template), deployed_only: source === 'live', inbound_ids: scope === 'fixed' ? [...selected] : [],
+        import_ids:individual, source_ids:[...followed], imports_only:scope==='none',
         traffic_limit: preserve ? item.traffic_limit : 0, expire_at: at,
       }
       await api(endpoint + (item.id ? '/' + item.id : '')+'?summary=1', { method:item.id ? 'PUT' : 'POST', body })
@@ -154,16 +183,32 @@ function editSubscription(item, ctx) {
   const form = box.querySelector('form')
   const picker = form.querySelector('[data-picker]')
   const selected = chooseNodes(picker, ids, ctx)
+  const importSources = new Map(imports.map(n=>[n.id,n.source_id || 0]))
+  const externalPicker = form.querySelector('[data-import-picker]')
+  const external = hasImports ? chooseNodes(externalPicker, importIDs, {
+    ...ctx, followed, inbounds:imports.map(n=>({...n,server_id:n.source_id || 0,enabled:n.enabled && (!n.source_id || n.source_enabled)})),
+    deployments:[], serverNames:new Map([[0,'单条导入'],...sources.map(s=>[s.id,s.name])]),
+  }) : new Set()
+  for (const choice of form.querySelectorAll('[data-follow]')) choice.onchange = () => {
+    if (choice.checked) followed.add(+choice.dataset.follow)
+    else followed.delete(+choice.dataset.follow)
+    externalPicker.querySelector('[type=search]').dispatchEvent(new Event('input'))
+  }
   function update() {
     const live = form.elements.source.value === 'live'
     const hint = form.querySelector('[data-explain]')
     hint.className = live ? 'muted' : 'warn'
     hint.textContent = live ? '发布最近成功部署的配置。停用或删除的节点会从订阅中移除。'
       : '已启用的草稿会立即进入订阅，未部署的改动可能导致连接失败。'
-    picker.hidden = form.elements.scope.value === 'all'
-    form.querySelector('[data-scope]').textContent = picker.hidden
-      ? '自动包含全部启用的节点，以后新增的节点也会加入。'
-      : '仅包含勾选的节点，全选后也不会自动加入新节点。'
+    const scope = form.elements.scope.value
+    picker.hidden = scope !== 'fixed'
+    form.querySelector('[data-managed]').hidden = scope === 'none'
+    form.querySelector('[data-template]').hidden = scope === 'none'
+    form.querySelector('[data-scope]').textContent = {
+      all:'自动包含全部启用的托管节点，以后新增的托管节点也会加入。',
+      fixed:'仅包含勾选的托管节点，全选后也不会自动加入新节点。',
+      none:'不包含托管节点。可整组跟随订阅源或手动选择外部节点。',
+    }[scope]
   }
   form.onchange = update
   update()
@@ -262,8 +307,9 @@ function share(item, format, qr, ctx) {
   }
 }
 
-function nodeList(nodes, { serverNames, esc }) {
+function nodeList(nodes, { serverNames, sources=[], esc }) {
   if (!nodes.length) return '<p class="muted">订阅范围内暂无节点。</p>'
+  const sourceNames = new Map(sources.map(s=>[s.id,s.name]))
   return [true, false].map(included => {
     const group = nodes.filter(n => n.included === included)
     if (!group.length) return ''
@@ -271,7 +317,7 @@ function nodeList(nodes, { serverNames, esc }) {
       <h3>${included ? '已包含' : '暂未发布'} · ${group.length}</h3>
       ${group.map(n => `<div>
         <div><b>${esc(n.name || '节点 #' + n.id)}</b>
-          <small>${esc([serverNames.get(n.server_id), n.protocol, n.port].filter(Boolean).join(' · '))}</small></div>
+          <small>${esc([n.imported ? sourceNames.get(n.source_id) || '外部节点' : serverNames.get(n.server_id), n.protocol, n.port].filter(Boolean).join(' · '))}</small></div>
         <span class="${included ? 'muted' : 'sub-caution'}">${esc(n.reason || (included ? '已包含' : '暂未发布'))}</span>
       </div>`).join('')}
     </section>`
@@ -281,7 +327,7 @@ function nodeList(nodes, { serverNames, esc }) {
 function preview(item, format, { api, copyText }) {
   const box = modal(item.name + ' · 配置预览', `<div class="stack sub-preview">
     <div class="between">
-      <select aria-label="预览格式">${formats.slice(1).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
+      <select aria-label="预览格式">${formats.slice(1).filter(([k]) => !item.imports_only || k==='v2ray').map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
       <button data-copy disabled>${copyIcon}复制内容</button>
     </div>
     <p class="muted">${format ? '' : '自动识别由客户端决定，这里默认预览 Clash。'}配置中含节点凭据，请勿公开。</p>
@@ -330,11 +376,14 @@ function confirmChange(item, rotate, { api, esc, toast, refresh }) {
 function subscriptionCard(item, ctx) {
   const { esc, icon } = ctx
   const fixed = scopeIDs(item).length > 0
+  const external = scopeIDs(item, 'import_ids').length
+  const followed = scopeIDs(item, 'source_ids').length
+  const scope = item.imports_only ? '仅外部节点' : (fixed ? '手动选择' : '动态全部') + ' · ' + (item.deployed_only ? '已部署版' : '当前草稿')
   const expired = item.expire_at && item.expire_at * 1000 < Date.now()
   return `<article class="card sub-card" data-id="${item.id}" data-version="${item.deployed_only ? 'live' : 'draft'}">
     <div class="sub-heading">
       <span class="badge">${icon('subs')}</span>
-      <div><h2>${esc(item.name)}</h2><small>${fixed ? '手动选择' : '动态全部'} · ${item.deployed_only ? '已部署版' : '当前草稿'}</small></div>
+      <div><h2>${esc(item.name)}</h2><small>${scope}${followed ? ' · 跟随 '+followed+' 组':''}${external ? ' · 单选 ' + external : ''}</small></div>
       <button data-op="edit" class="plain">${icon('edit')}编辑</button>
     </div>
     ${ctx.legacyLinks?.has(item.id)?'<p class="warn">此订阅使用旧版短令牌。建议轮换链接并更新设备。</p>':''}
@@ -342,7 +391,7 @@ function subscriptionCard(item, ctx) {
     <p class="warn" data-limit ${expired ? '' : 'hidden'}>链接已到期，编辑订阅可修改有效期。</p>
     <button class="sub-summary" data-op="nodes" disabled>正在核对节点…</button>
     <div class="sub-share">
-      <select aria-label="订阅格式">${formatOptions}</select>
+      <select aria-label="订阅格式">${item.imports_only ? '<option value="v2ray">V2Ray</option>' : formatOptions}</select>
       <button data-op="copy" class="pri">${copyIcon}复制链接</button>
       <button data-op="qr" aria-label="订阅二维码" title="订阅二维码">${qrIcon}</button>
     </div>
@@ -357,6 +406,7 @@ function subscriptionCard(item, ctx) {
 function wireCard(card, item, ctx) {
   const { api, esc, icon } = ctx
   const format = card.querySelector('select')
+  if (scopeIDs(item,'import_ids').length || scopeIDs(item,'source_ids').length) format.value='v2ray'
   const summary = card.querySelector('[data-op=nodes]')
   let nodes
   let request = 0
@@ -409,7 +459,7 @@ function wireCard(card, item, ctx) {
 }
 
 export async function renderSubscriptions(host, ctx) {
-  const { subs = [], servers = [], esc, icon } = ctx
+  const { subs = [], servers = [], sources = [], esc, icon } = ctx
   const base = (ctx.baseURL || location.origin).replace(/\/+$/, '')
   const warning = addressWarning(base)
   const view = { ...ctx, base, warning, serverNames: new Map(servers.map(s => [s.id, s.name])) }
@@ -418,8 +468,14 @@ export async function renderSubscriptions(host, ctx) {
       <button class="sub-base" data-address>
         ${icon('settings')}<span>订阅地址</span><span class="mono">${esc(base)}</span>${icon('edit')}
       </button>
-      ${subs.length ? `<button data-new class="pri">${icon('plus')}新建订阅</button>` : ''}
+      <div class="row src-tools"><button data-source-op="add">${icon('down')}导入订阅源</button>
+        ${subs.length ? `<button data-new class="pri">${icon('plus')}新建订阅</button>` : ''}</div>
     </div>
+    ${sources.length ? `<details class="sub-security src-directory" ${!subs.length?'open':''}>
+      <summary>${icon('subs')} 外部订阅源 · ${sources.length} 个 <small>${sources.some(s=>s.error)?'有刷新失败的来源':'查看同步状态和管理来源'}</small></summary>
+      <p>整组跟随会自动包含新增线路。也可在<a href="#/inbounds">节点管理</a>查看每条线路，或编辑现有订阅选择其发布范围。</p>
+      ${sources.map(s=>`<div data-src="${s.id}">${sourceHeading(s,true)}</div>`).join('')}
+    </details>` : ''}
     ${warning ? `<div class="sub-warning">${icon('certs')}<span>${esc(warning)}</span><button data-address>修改地址</button></div>` : ''}
     <details class="sub-security">
       <summary>${icon('certs')} 订阅链接保护 <small>随机令牌 · 无效请求限流</small></summary>
@@ -435,6 +491,8 @@ export async function renderSubscriptions(host, ctx) {
   </div>`
   for (const b of host.querySelectorAll('[data-address]')) b.onclick = () => editAddress(view)
   for (const b of host.querySelectorAll('[data-new]')) b.onclick = () => editSubscription({}, view)
+  for (const b of host.querySelectorAll('[data-source-op]')) b.onclick = () =>
+    sourceAction(b, sources, ctx.refresh, s=>editSubscription({name:s.name,imports_only:true,source_ids:[s.id]},view))
   const cards = [...host.querySelectorAll('.sub-card')]
   const pending = cards.map((card, i) => wireCard(card, subs[i], view))
   // Bound concurrent requests when a large set of legacy subscriptions exists.

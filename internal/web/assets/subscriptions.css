@@ -65,6 +65,7 @@ dialog:has(.sub-preview) {width:min(760px,94vw)}
 .sub-node-list small {display:block;margin-top:3px}
 .sub-node-list span {font-size:12px;text-align:right;max-width:54%}
 .sub-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.sub-fields:has([data-template][hidden]) {grid-template-columns:1fr}
 dialog:has(.sub-switch) form {gap:14px}
 dialog:has(.sub-switch) .error:empty {display:none}
 dialog:has(.sub-switch) form>.end {
@@ -80,6 +81,14 @@ fieldset.sub-switch {padding:0;margin:0;border:0;display:grid;grid-template-colu
 .sub-switch input,.sub-picker input,.sub-legacy input {margin:0;accent-color:var(--primary);flex-shrink:0}
 .sub-switch label:has(:checked) {border-color:var(--acc);color:var(--primary);background:color-mix(in srgb,var(--acc) 6%,transparent)}
 .sub-switch p {grid-column:1/-1;font-size:12px}
+.sub-scope:has(input[value=none]) {grid-template-columns:repeat(3,minmax(0,1fr))}
+.sub-scope label {padding-inline:7px}
+.sub-imports {display:grid;gap:7px;font-size:13px}
+.sub-imports>p {font-size:12px;line-height:1.6}
+@media(max-width:450px) {
+  .sub-scope:has(input[value=none]) {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .sub-scope label:last-of-type {grid-column:1/-1}
+}
 .sub-find {display:flex;align-items:center;gap:8px;margin-bottom:9px}
 .sub-find .search {flex:1}
 .sub-find input {width:100%}

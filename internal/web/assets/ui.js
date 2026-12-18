@@ -10,6 +10,7 @@ const icons = {
   traffic:'M4 20h16M6 16v-5m6 5V4m6 12V8',
   logs:'M3 4h18v16H3zM6 9l3 3-3 3m6 0h5',
   certs:'M12 2l8 3v6q0 7-8 11-8-4-8-11V5zM8 11l3 3 5-5',
+  updates:'M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
   settings:'M4 6h9m4 0h3M4 12h3m4 0h9M4 18h9m4 0h3M13 4v4m-2 2v4m2 2v4',
   logout:'M10 4H4v16h6m-1-8h12m-4-4 4 4-4 4',
   moon:'M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z',

@@ -204,7 +204,7 @@ function issueCertificate(data, ctx, refreshCertificates) {
     <label>证书名称<input name="name" autocomplete="off" spellcheck="false"></label>
     <label>联系邮箱<input type="email" name="email" placeholder="建议填写有效邮箱"></label>
     <p class="dm-notice" data-replace hidden></p>
-    <p class="muted">主控将使用已保存的令牌在 Cloudflare 临时写入 TXT 记录，并在证书到期前 15 天内尝试续签。若用于节点，请在签发后复核并部署。</p>
+    <p class="muted">主控将使用已保存的令牌在 Cloudflare 临时写入 TXT 记录。新证书默认自动续签，请保留令牌的区域读取和 DNS 编辑权限。若用于节点，请在签发后复核并部署。</p>
     <label><input type="checkbox" name="consent" required>我确认申请并同意 Let's Encrypt 的<a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener noreferrer">订户协议</a></label>`,
   async ({domain,email,name}) => {
     const alias = name.trim() || defaultName()
@@ -250,6 +250,7 @@ function certificateList(data, ctx) {
     return `<div class="dm-cert">
       <div class="between"><strong>${esc(c.name)}</strong>${badge(state,days>30)}</div>
       <p class="muted">${esc(c.domain)}${c.not_after ? ' · '+shortDate(c.not_after)+' 到期' : ''}</p>
+      <a class="muted" href="#/certs">${!c.renewal ? '上传更新' : c.renewal.busy ? '续期处理中' : c.renewal.problem || c.renewal.last_error ? '检查续期' : c.renewal.paused ? '自动续期已暂停' : '自动续期已开启'} ›</a>
       ${normal(c.domain) === '*.' + data.name ? '<p class="warn">仅覆盖下一级子域名，不包含当前主机。</p>' : ''}
       ${ctx.tlsCertName === c.name ? '<small>用于主控 HTTPS</small>' : ''}
     </div>`

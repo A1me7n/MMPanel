@@ -24,7 +24,7 @@ func TestOldSubscriptionMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 		old, err := s.SubByToken("old-token")
-		if err != nil || old == nil || old.DeployedOnly || old.TemplateID != 0 || old.TrafficLimit != 100 || old.Used != 25 || old.InboundIDs != "[1]" {
+		if err != nil || old == nil || old.DeployedOnly || old.TemplateID != 0 || old.TrafficLimit != 100 || old.Used != 25 || old.InboundIDs != "[1]" || old.ImportsOnly || old.ImportIDs != "[]" {
 			t.Fatal("legacy settings changed")
 		}
 		s.DB().Close()

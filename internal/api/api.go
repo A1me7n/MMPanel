@@ -33,8 +33,14 @@ type API struct {
 	dbPath           string
 	totpMu           sync.Mutex // 串行处理密钥的生成、启用与停用
 	deployments      sync.Map   // serverID => *sync.Mutex
+	renewals         sync.Map   // certID => struct{} during a certificate change
+	writes           sync.RWMutex
 	bindingsMu       sync.Mutex
 	backupMu         sync.Mutex
+	OnReady          func() error // set before ServePanel for a trial boot
+	updating         atomic.Bool
+	checking         atomic.Bool
+	sources          sourceRuntime
 	diagnostics      diagnosticGate
 	subscriptionHost atomic.Pointer[subscriptionHost]
 	subAccess        subFailureLimiter
@@ -53,6 +59,7 @@ func New(st *store.Store, dbPath string) *API {
 	a := &API{st: st, hub: NewHub(), mux: http.NewServeMux(), dbPath: dbPath}
 	a.up = websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	a.routes()
+	go a.sourceLoop()
 	go a.trafficLoop()
 	go a.resourceAlertLoop()
 	go a.certExpiryLoop()
@@ -98,6 +105,18 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// Let in-flight administrative writes finish before scheduling a restart.
+	if r.Method != "GET" && r.Method != "HEAD" && r.URL.Path != "/api/update/apply" && (strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/mcp") {
+		if !a.writes.TryRLock() {
+			writeErr(w, 503, "主控正在更新，请稍后重试")
+			return
+		}
+		defer a.writes.RUnlock()
+		if a.updating.Load() {
+			writeErr(w, 503, "主控正在更新，请稍后重试")
+			return
+		}
+	}
 	a.mux.ServeHTTP(w, r)
 }
 
@@ -136,6 +155,12 @@ func (a *API) auth(next http.HandlerFunc) http.HandlerFunc {
 func (a *API) routes() {
 	a.loadSubscriptionHost()
 	m := a.mux
+	m.HandleFunc("GET /api/update", a.auth(a.hUpdateStatus))
+	m.HandleFunc("POST /api/update/check", a.auth(a.hCheckUpdate))
+	m.HandleFunc("POST /api/update/apply", a.auth(a.hApplyUpdate))
+	a.registerImportRoutes(m)
+	a.registerSourceRoutes(m)
+	a.registerVPSRoutes(m)
 	m.HandleFunc("POST /api/login", a.hLogin)
 	m.HandleFunc("POST /api/logout", a.hLogout)
 	m.HandleFunc("GET /api/me", a.auth(a.hMe))
@@ -198,6 +223,8 @@ func (a *API) routes() {
 	m.HandleFunc("POST /api/certs", a.auth(a.hUploadCert))
 	m.HandleFunc("POST /api/certs/acme", a.auth(a.hACMECert))
 	m.HandleFunc("POST /api/certs/acme-http", a.auth(a.hACMEHTTP))
+	m.HandleFunc("PUT /api/certs/{id}/renewal", a.auth(a.hRenewalPolicy))
+	m.HandleFunc("POST /api/certs/{id}/renew", a.auth(a.hRenewNow))
 	m.HandleFunc("POST /api/cf/token", a.auth(a.hCFToken))
 	m.HandleFunc("GET /api/domains", a.auth(a.hDomainSettings))
 	m.HandleFunc("PUT /api/domains/panel", a.auth(a.hPanelDomain))
@@ -850,6 +877,7 @@ func (a *API) hAgentWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ac := &agentConn{srvID: srv.ID, conn: conn, monitorOnly: hello.MonitorOnly, canDiagnose: hello.Diagnostics && !hello.MonitorOnly, pending: map[string]chan msgIn{}}
+	ac.canManageVPS = hello.VPSManagement && !hello.MonitorOnly
 	conn.SetPongHandler(ac.receivePong)
 	first := a.hub.Get(srv.ID) == nil
 	a.hub.Set(ac)
@@ -891,7 +919,7 @@ func (a *API) hAgentWS(w http.ResponseWriter, r *http.Request) {
 		case "result":
 			a.st.TouchServer(srv.ID)
 			ac.dispatch(m)
-		case "traffic", "diagnostics":
+		case "traffic", "diagnostics", "vps":
 			ac.dispatch(m)
 		}
 	}

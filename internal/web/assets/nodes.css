@@ -127,7 +127,8 @@ dialog:has(.nd-presets) {width:min(800px,95vw)}
   .nd-tabs button {padding:7px 9px;font-size:12px;gap:5px;white-space:nowrap}
   .nd-tabs b {font-size:11px}
   .nd-create {width:100%}
-  .nd-create button {flex:1}
+  .nd-create button {flex:1;white-space:nowrap;padding-inline:8px;font-size:13px}
+  .nd-create button .icon {display:none}
   .nd-filters {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
   .nd-filters .search {grid-column:1/-1}
   .nd-group header,.nd-node {padding:15px}
@@ -158,3 +159,8 @@ dialog:has(.nd-presets) {width:min(800px,95vw)}
   .nd-wizard .grid2 {grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
   .nd-wizard [data-path],.nd-wizard [data-tls] {grid-column:1/-1}
 }
+.nd-import {overflow-wrap:anywhere;gap:12px}
+.nd-import textarea {resize:vertical;font:12px/1.6 var(--mono);min-height:100px}
+.nd-import p {font-size:13px;line-height:1.65}
+.nd-external header>a {display:flex;align-items:center;gap:4px;font-size:13px}
+.nd-external .nd-actions button {padding-inline:7px}

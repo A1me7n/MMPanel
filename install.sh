@@ -178,6 +178,7 @@ User=mmpanel
 Group=mmpanel
 ExecStart=$bin -bind 127.0.0.1 -port $port -data $data -admin admin
 UMask=0077
+Environment=MMPANEL_ONLINE_UPDATE=1
 ProtectSystem=strict
 ReadWritePaths=$data
 PrivateTmp=true
