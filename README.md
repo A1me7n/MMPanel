@@ -14,6 +14,8 @@
   - xray 核心：VLESS（含 REALITY）/ VMess / Trojan / Shadowsocks / **SOCKS5**；传输 tcp / ws / **xhttp**（vless/vmess+reality/xhttp）
   - sing-box 核心：**Hysteria2** / **AnyTLS** / **TUIC**（bbr + h3，证书来自证书库）
   - 内核 WireGuard：生成 `/etc/wireguard/wg-<name>.conf`（含 iptables NAT 规则），Agent 用 `wg-quick up` 拉起
+  - 外部进程（agent 托管二进制 + systemd unit）：**Snell v4 / Snell v5**（snell-server）、**Snell+ShadowTLS**（shadow-tls v3 前置 + snell 后端）
+  - **Cloudflare 一键签证书**：设置里存 CF API Token（Zone:Read + DNS:Edit），证书页点一下走 DNS-01 签发 + 自动续期
   - 协议决定核心（自动），部署时同时下发 xray 配置、sing-box 配置、wireguard 配置和证书文件
 - **Xray 配置自动生成**：stats、sniffing、geoip:private 阻断、freedom/blackhole 出站
 - **订阅**：一个订阅对应一组入站；三种格式自动识别（Clash/mihomo YAML、V2Ray base64、sing-box JSON）

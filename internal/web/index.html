@@ -97,6 +97,9 @@ pre{background:#0a0c10;border:1px solid var(--line);border-radius:8px;padding:10
             <option value="hysteria2">Hysteria2 (sing-box)</option><option value="anytls">AnyTLS (sing-box)</option>
             <option value="tuic">TUIC (sing-box)</option>
             <option value="socks">SOCKS5 (xray)</option>
+            <option value="snell">Snell v4 (snell-server)</option>
+            <option value="snell5">Snell v5 (snell-server)</option>
+            <option value="shadowtls">Snell+ShadowTLS</option>
             <option value="wireguard">WireGuard (wg-quick)</option>
           </select>
           <input id="inbPort" type="number" placeholder="端口" style="width:90px">
@@ -214,6 +217,13 @@ rules:
           <p class="muted">节点会临时占用 80 端口做 HTTP-01 验证；IP 证书签发后约 6 天过期，面板会在剩 2 天时自动续。</p>
         </div>
         <div class="card">
+          <h3>Cloudflare 一键签证书（DNS-01，推荐）</h3>
+          <div class="row"><input id="cfToken" placeholder="Cloudflare API Token（Zone:Read + DNS:Edit）" style="width:460px"><button class="pri" onclick="cfSave()">验证并保存</button></div>
+          <div id="cfZones" class="row muted"></div>
+          <div class="row"><input id="cfDomain" placeholder="域名，如 tr.404.wiki 或 *.404.wiki" style="width:240px"><input id="cfEmail" placeholder="邮箱（可空）"><button class="pri" onclick="cfIssue()">申请证书</button></div>
+          <p class="muted">Token 保存在面板设置里，之后每天检查、到期前 15 天自动续期（同 DNS-01）。</p>
+        </div>
+        <div class="card">
           <h3>ACME 自动申请（DNS-01）</h3>
           <div class="row">
             <input id="acmeDomain" placeholder="域名 如 tr.example.com">
@@ -319,6 +329,8 @@ async function deployServer(id){
 function protoChanged(){
   const p=$('#inbProto').value;
   const sbProto=['hysteria2','anytls','tuic','wireguard'].includes(p);
+  const extProto=['snell','snell5','shadowtls'].includes(p);
+  if(extProto){$('#inbTransport').disabled=true;$('#inbTransport').value='tcp';$('#inbSecurity').disabled=true;$('#inbSecurity').value=p==='shadowtls'?'tls':'none';return}
   $('#inbTransport').disabled=sbProto;$('#inbSecurity').disabled=sbProto;
   if(sbProto){$('#inbTransport').value='tcp';$('#inbSecurity').value=p==='wireguard'?'none':'tls'}
   else if(p==='socks'){$('#inbSecurity').value='none'}
@@ -379,6 +391,7 @@ function renderCerts(){
   const sel=$('#inbCert');
   sel.innerHTML='<option value="">证书：默认路径</option>'+state.certs.map(c=>`<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('');
   const ahs=$('#ahServer'); if(ahs) ahs.innerHTML=state.servers.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('');
+  if($('#cfZones')) cfLoad();
 }
 let tpls=[];let tplActive='';
 async function renderTpl(){
@@ -482,6 +495,23 @@ async function uploadCert(){
   const d=await api('/api/certs',{method:'POST',body:JSON.stringify(body)});
   if(!d.ok){toast(d.error||'上传失败');return}
   $('#certName').value='';$('#certPem').value='';$('#keyPem').value='';toast('证书已保存');loadAll();
+}
+async function cfSave(){
+  const d=await api('/api/cf/token',{method:'POST',body:JSON.stringify({token:$('#cfToken').value.trim()})});
+  if(!d.ok){toast(d.error||'验证失败',6000);return}
+  $('#cfZones').innerHTML='已连接，域名：'+(d.zones||[]).map(z=>`<span class="tag">${esc(z.name)}</span>`).join(' ')||'（没有读到域名）';
+  toast('Cloudflare Token 已保存');
+}
+async function cfLoad(){
+  const d=await api('/api/cf/zones');
+  if(d.configured) $('#cfZones').innerHTML='已连接，域名：'+(d.zones||[]).map(z=>`<span class="tag">${esc(z.name)}</span>`).join(' ');
+}
+async function cfIssue(){
+  const body={domain:$('#cfDomain').value.trim(),email:$('#cfEmail').value.trim()};
+  toast('申请中（DNS-01 约 20-60 秒）…',2000);
+  const d=await api('/api/certs/cf',{method:'POST',body:JSON.stringify(body)});
+  if(!d.ok){toast(d.error||'申请失败',7000);return}
+  toast('证书已签发: '+new Date(d.not_after*1000).toLocaleString());loadAll();
 }
 async function acmeHTTP(){
   const body={domain:$('#ahDomain').value.trim(),email:$('#ahEmail').value.trim(),server_id:+$('#ahServer').value,name:$('#ahName').value.trim()};

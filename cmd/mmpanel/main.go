@@ -338,6 +338,7 @@ func agentSession(wsURL, cfgPath, svc, sbCfgPath, sbSvc string) error {
 			Config    json.RawMessage   `json:"config"`
 			SingBox   json.RawMessage   `json:"singbox"`
 			WireGuard map[string]string `json:"wireguard"`
+			Ext       []agentExt        `json:"ext"`
 			Files     []agentFile       `json:"files"`
 		}
 		if err := c.ReadJSON(&m); err != nil {
@@ -345,7 +346,7 @@ func agentSession(wsURL, cfgPath, svc, sbCfgPath, sbSvc string) error {
 		}
 		switch m.Type {
 		case "apply":
-			msg, err := applyConfig(cfgPath, svc, sbCfgPath, sbSvc, m.Files, m.Config, m.SingBox, m.WireGuard)
+			msg, err := applyConfig(cfgPath, svc, sbCfgPath, sbSvc, m.Files, m.Config, m.SingBox, m.WireGuard, m.Ext)
 			_ = c.WriteJSON(map[string]any{"type": "result", "id": m.ID, "ok": err == nil, "msg": msg})
 		case "status":
 			running := isActive(svc)
@@ -600,7 +601,7 @@ func applyWireGuard(confs map[string]string) (string, error) {
 	return "wireguard 已启动: " + strings.Join(okNames, ","), nil
 }
 
-func applyConfig(path, svc, sbPath, sbSvc string, files []agentFile, raw json.RawMessage, sbc json.RawMessage, wgc map[string]string) (string, error) {
+func applyConfig(path, svc, sbPath, sbSvc string, files []agentFile, raw json.RawMessage, sbc json.RawMessage, wgc map[string]string, extp []agentExt) (string, error) {
 	if len(files) > 0 {
 		if err := writeFiles(files); err != nil {
 			return "写入证书文件失败: " + err.Error(), err
@@ -647,6 +648,11 @@ func applyConfig(path, svc, sbPath, sbSvc string, files []agentFile, raw json.Ra
 		errs = append(errs, wgm)
 	} else if wgm != "" {
 		msgs = append(msgs, wgm)
+	}
+	if exm, err := applyExt(extp); err != nil {
+		errs = append(errs, exm)
+	} else if exm != "" {
+		msgs = append(msgs, exm)
 	}
 	if len(errs) > 0 {
 		return strings.Join(msgs, "；"), errors.New(strings.Join(errs, "；"))

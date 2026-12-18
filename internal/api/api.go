@@ -165,6 +165,9 @@ func (a *API) routes() {
 	m.HandleFunc("POST /api/certs", a.auth(a.hUploadCert))
 	m.HandleFunc("POST /api/certs/acme", a.auth(a.hACMECert))
 	m.HandleFunc("POST /api/certs/acme-http", a.auth(a.hACMEHTTP))
+	m.HandleFunc("POST /api/cf/token", a.auth(a.hCFToken))
+	m.HandleFunc("GET /api/cf/zones", a.auth(a.hCFZones))
+	m.HandleFunc("POST /api/certs/cf", a.auth(a.hCFIssue))
 	m.HandleFunc("DELETE /api/certs/{id}", a.auth(a.hDeleteCert))
 
 	m.HandleFunc("GET /api/subscriptions", a.auth(a.hListSubs))
@@ -353,12 +356,13 @@ func buildSpec(in store.Inbound) xray.InboundSpec {
 }
 
 // serverConfig 返回 (xray 配置, sing-box 配置)
-func (a *API) serverConfig(serverID int64) (map[string]any, map[string]any, map[string]string, error) {
+func (a *API) serverConfig(serverID int64) (map[string]any, map[string]any, map[string]string, []extProc, error) {
 	list, err := a.st.ListInbounds(serverID)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	wg := map[string]string{}
+	specMap := map[int64]xray.InboundSpec{}
 	var xspecs, sspecs []xray.InboundSpec
 	for _, in := range list {
 		if !in.Enabled {
@@ -372,7 +376,9 @@ func (a *API) serverConfig(serverID int64) (map[string]any, map[string]any, map[
 				}
 			}
 		}
-		if in.Protocol == "wireguard" {
+		if in.Core == "ext" {
+			specMap[in.ID] = sp
+		} else if in.Protocol == "wireguard" {
 			wg["wg-"+in.Name] = sb.WireGuardConf(sp, in.Name)
 		} else if in.Core == "sing-box" {
 			sspecs = append(sspecs, sp)
@@ -384,11 +390,12 @@ func (a *API) serverConfig(serverID int64) (map[string]any, map[string]any, map[
 	if len(sspecs) > 0 {
 		sbc = sb.BuildConfig(sspecs)
 	}
-	return xray.BuildConfig(xspecs), sbc, wg, nil
+	ext := buildExtProcs(list, specMap)
+	return xray.BuildConfig(xspecs), sbc, wg, ext, nil
 }
 
 func (a *API) deployServer(serverID int64) (string, error) {
-	cfg, sbc, wgc, err := a.serverConfig(serverID)
+	cfg, sbc, wgc, extp, err := a.serverConfig(serverID)
 	if err != nil {
 		return "", err
 	}
@@ -397,7 +404,7 @@ func (a *API) deployServer(serverID int64) (string, error) {
 		return "", errors.New("该服务器不在线（Agent 未连接）")
 	}
 	files, _ := a.certFiles(serverID)
-	r, err := c.apply(cfg, sbc, wgc, files)
+	r, err := c.apply(cfg, sbc, wgc, extp, files)
 	if err != nil {
 		return "", err
 	}
@@ -436,12 +443,12 @@ func (a *API) hPollServerTraffic(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) hServerConfig(w http.ResponseWriter, r *http.Request) {
-	cfg, sbc, wgc, err := a.serverConfig(idParam(r))
+	cfg, sbc, wgc, extp, err := a.serverConfig(idParam(r))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, map[string]any{"ok": true, "config": cfg, "singbox_config": sbc, "wireguard": wgc})
+	writeJSON(w, map[string]any{"ok": true, "config": cfg, "singbox_config": sbc, "wireguard": wgc, "external": extp})
 }
 
 // ---------------- Inbounds ----------------
@@ -489,6 +496,18 @@ func fillDefaults(req *inboundReq) map[string]any {
 		}
 	}
 	switch req.Protocol {
+	case "snell", "snell5":
+		set("password", xray.RandomPassword())
+		if req.Security == "" {
+			req.Security = "none"
+		}
+	case "shadowtls":
+		set("password", xray.RandomPassword())
+		set("uuid", xray.RandomPassword())
+		set("sni", "www.microsoft.com")
+		if req.Security == "" {
+			req.Security = "tls"
+		}
 	case "socks":
 		set("username", "mm"+randID()[:6])
 		set("password", xray.RandomPassword())
@@ -604,9 +623,12 @@ func (a *API) hCreateInbound(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.Core == "" {
-		if sb.IsSingBoxProto(req.Protocol) {
+		switch req.Protocol {
+		case "snell", "snell5", "shadowtls":
+			req.Core = "ext"
+		case "hysteria2", "anytls", "tuic", "wireguard":
 			req.Core = "sing-box"
-		} else {
+		default:
 			req.Core = "xray"
 		}
 	}

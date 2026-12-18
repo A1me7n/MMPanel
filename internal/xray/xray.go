@@ -258,6 +258,19 @@ func ShareLink(s InboundSpec, addr, label string) string {
 			cred = base64.RawURLEncoding.EncodeToString([]byte(s.Username + ":" + s.Password)) + "@"
 		}
 		return fmt.Sprintf("socks://%s%s:%d#%s", cred, addr, s.Port, url.PathEscape(label))
+	case "snell", "snell5":
+		v := "4"
+		if s.Protocol == "snell5" {
+			v = "5"
+		}
+		q.Set("version", v)
+		return fmt.Sprintf("snell://%s@%s:%d?%s#%s", url.QueryEscape(s.Password), addr, s.Port, q.Encode(), url.PathEscape(label))
+	case "shadowtls":
+		q.Set("version", "4")
+		q.Set("shadow-tls-password", s.UUID)
+		q.Set("shadow-tls-sni", defaultStr(s.SNI, "www.microsoft.com"))
+		q.Set("shadow-tls-version", "3")
+		return fmt.Sprintf("snell://%s@%s:%d?%s#%s", url.QueryEscape(s.Password), addr, s.Port, q.Encode(), url.PathEscape(label))
 	}
 	return ""
 }
@@ -341,6 +354,15 @@ func ClashProxy(s InboundSpec, addr, label string) map[string]any {
 			p["password"] = s.Password
 		}
 		return p
+	case "snell", "snell5":
+		v := 4
+		if s.Protocol == "snell5" {
+			v = 5
+		}
+		return map[string]any{"name": label, "type": "snell", "server": addr, "port": s.Port, "psk": s.Password, "version": v, "udp": true}
+	case "shadowtls":
+		return map[string]any{"name": label, "type": "snell", "server": addr, "port": s.Port, "psk": s.Password, "version": 4, "udp": true,
+			"obfs-opts": map[string]any{"mode": "shadow-tls", "host": defaultStr(s.SNI, "www.microsoft.com"), "password": s.UUID, "version": 3}}
 	}
 	return nil
 }
