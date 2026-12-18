@@ -31,6 +31,10 @@ func main() {
 		runAgent(os.Args[2:])
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "acme-http" {
+		runACMEHTTP(os.Args[2:])
+		return
+	}
 	runMaster(os.Args[1:])
 }
 
@@ -329,6 +333,8 @@ func agentSession(wsURL, cfgPath, svc, sbCfgPath, sbSvc string) error {
 		var m struct {
 			Type      string            `json:"type"`
 			ID        string            `json:"id"`
+			Domain    string            `json:"domain"`
+			Email     string            `json:"email"`
 			Config    json.RawMessage   `json:"config"`
 			SingBox   json.RawMessage   `json:"singbox"`
 			WireGuard map[string]string `json:"wireguard"`
@@ -344,6 +350,24 @@ func agentSession(wsURL, cfgPath, svc, sbCfgPath, sbSvc string) error {
 		case "status":
 			running := isActive(svc)
 			_ = c.WriteJSON(map[string]any{"type": "status", "id": m.ID, "ok": true, "xray_running": running})
+		case "acme-http":
+			dir, _ := os.MkdirTemp("", "mmacme-*")
+			exe, _ := os.Executable()
+			out, err := exec.Command(exe, "acme-http", "--domain", m.Domain, "--email", m.Email, "--out", dir).CombinedOutput()
+			rec := map[string]any{"type": "result", "id": m.ID, "ok": err == nil, "msg": tail(string(out), 300)}
+			if err == nil {
+				cb, e1 := os.ReadFile(filepath.Join(dir, "cert.pem"))
+				kb, e2 := os.ReadFile(filepath.Join(dir, "key.pem"))
+				if e1 == nil && e2 == nil {
+					rec["cert"] = string(cb)
+					rec["key"] = string(kb)
+				} else {
+					rec["ok"] = false
+					rec["msg"] = "证书文件读取失败"
+				}
+			}
+			_ = os.RemoveAll(dir)
+			_ = c.WriteJSON(rec)
 		case "traffic":
 			stats, err := queryTraffic()
 			out := map[string]any{"type": "traffic", "id": m.ID, "ok": err == nil, "traffic": stats}

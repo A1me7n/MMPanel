@@ -115,13 +115,14 @@ mkdir -p /usr/local/etc/sing-box
 if [ ! -f /usr/local/etc/sing-box/config.json ]; then
   echo '{"outbounds":[{"type":"direct","tag":"direct"}]}' > /usr/local/etc/sing-box/config.json
 fi
-if command -v sing-box >/dev/null 2>&1 && [ ! -f /etc/systemd/system/sing-box.service ]; then
-  cat > /etc/systemd/system/sing-box.service <<'SUNIT'
+SB_BIN="$(command -v sing-box || true)"
+if [ -n "$SB_BIN" ] && [ ! -f /etc/systemd/system/sing-box.service ]; then
+  cat > /etc/systemd/system/sing-box.service <<SUNIT
 [Unit]
 Description=sing-box
 After=network-online.target
 [Service]
-ExecStart=/usr/local/bin/sing-box run -c /usr/local/etc/sing-box/config.json
+ExecStart=$SB_BIN run -c /usr/local/etc/sing-box/config.json
 Restart=always
 RestartSec=3
 LimitNOFILE=65535

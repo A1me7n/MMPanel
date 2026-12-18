@@ -18,6 +18,8 @@ type msgIn struct {
 	Msg         string                       `json:"msg"`
 	XrayRunning bool                         `json:"xray_running"`
 	Traffic     map[string]map[string]int64  `json:"traffic"`
+	Cert        string                       `json:"cert"`
+	Key         string                       `json:"key"`
 	Raw         json.RawMessage              `json:"-"`
 }
 
@@ -28,8 +30,10 @@ type fileSpec struct {
 }
 
 type msgOut struct {
-	Type    string     `json:"type"` // apply / status / traffic
+	Type    string     `json:"type"` // apply / status / traffic / acme-http
 	ID      string     `json:"id"`
+	Domain  string     `json:"domain,omitempty"`
+	Email   string     `json:"email,omitempty"`
 	Config    any               `json:"config,omitempty"`
 	SingBox   any               `json:"singbox,omitempty"`
 	WireGuard map[string]string `json:"wireguard,omitempty"`
@@ -71,6 +75,29 @@ func (a *agentConn) sendStatus() (msgIn, error) {
 	case r := <-ch:
 		return r, nil
 	case <-time.After(15 * time.Second):
+		return msgIn{}, errTimeout
+	}
+}
+
+// acmeHTTP 让节点用自己的 80 端口跑 HTTP-01 申请证书
+func (a *agentConn) acmeHTTP(domain, email string) (msgIn, error) {
+	id := randID()
+	ch := make(chan msgIn, 1)
+	a.mu.Lock()
+	a.pending[id] = ch
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.pending, id)
+		a.mu.Unlock()
+	}()
+	if err := a.write(msgOut{Type: "acme-http", ID: id, Domain: domain, Email: email}); err != nil {
+		return msgIn{}, err
+	}
+	select {
+	case r := <-ch:
+		return r, nil
+	case <-time.After(180 * time.Second):
 		return msgIn{}, errTimeout
 	}
 }

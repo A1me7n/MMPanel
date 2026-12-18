@@ -313,7 +313,46 @@ func (a *API) renewCerts() {
 	}
 	now := time.Now().Unix()
 	for _, c := range list {
-		if c.Source != "acme" || c.NotAfter == 0 || c.NotAfter-now > 15*86400 {
+		if c.NotAfter == 0 {
+			continue
+		}
+		// IP 证书（shortlived，约 6 天）提前 2 天续；DNS-01 证书提前 15 天续
+		if c.Source == "acme-http" {
+			if c.NotAfter-now > 2*86400 {
+				continue
+			}
+			meta, err := a.st.GetACMEMeta(c.Name)
+			if err != nil || meta == nil {
+				continue
+			}
+			var m struct {
+				ServerID int64 `json:"server_id"`
+			}
+			_ = json.Unmarshal([]byte(meta.Creds), &m)
+			conn := a.hub.Get(m.ServerID)
+			if conn == nil {
+				a.notify("⚠️ MMPanel: 证书 " + c.Name + " 需续期但节点不在线")
+				continue
+			}
+			res, err := conn.acmeHTTP(meta.Domain, meta.Email)
+			if err != nil || !res.OK {
+				msg := ""
+				if err != nil {
+					msg = err.Error()
+				} else {
+					msg = res.Msg
+				}
+				a.notify("⚠️ MMPanel: 证书 " + c.Name + " HTTP-01 续期失败: " + msg)
+				continue
+			}
+			na := parseCertNotAfter(res.Cert)
+			_ = a.st.UpsertCert(&store.Cert{Name: c.Name, Domain: c.Domain, CertPEM: res.Cert, KeyPEM: res.Key,
+				Source: "acme-http", Provider: "http-01", NotAfter: na, CreatedAt: c.CreatedAt})
+			a.redeployCertUsers(c.Name)
+			a.notify("🔁 MMPanel: 证书 " + c.Name + " 已自动续期(HTTP-01)")
+			continue
+		}
+		if c.Source != "acme" || c.NotAfter-now > 15*86400 {
 			continue
 		}
 		meta, err := a.st.GetACMEMeta(c.Name)
@@ -332,6 +371,64 @@ func (a *API) renewCerts() {
 		a.redeployCertUsers(c.Name)
 		a.notify("🔁 MMPanel: 证书 " + c.Name + " 已自动续期")
 	}
+}
+
+func parseCertNotAfter(certPEM string) int64 {
+	if blk, _ := pem.Decode([]byte(certPEM)); blk != nil {
+		if xc, err := x509.ParseCertificate(blk.Bytes); err == nil {
+			return xc.NotAfter.Unix()
+		}
+	}
+	return time.Now().Add(6 * 24 * time.Hour).Unix()
+}
+
+// hACMEHTTP 让某台节点用 80 端口 HTTP-01 申请证书（支持 IP；LE shortlived 6 天有效）
+func (a *API) hACMEHTTP(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Domain   string `json:"domain"`
+		Email    string `json:"email"`
+		ServerID int64  `json:"server_id"`
+		Name     string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	req.Domain = strings.TrimSpace(req.Domain)
+	req.Email = strings.TrimSpace(req.Email)
+	if req.Domain == "" || req.Email == "" || req.ServerID == 0 {
+		writeErr(w, 400, "domain / email / server_id 必填")
+		return
+	}
+	if req.Name == "" {
+		req.Name = req.Domain
+	}
+	conn := a.hub.Get(req.ServerID)
+	if conn == nil {
+		writeErr(w, 400, "该服务器不在线（Agent 未连接）")
+		return
+	}
+	res, err := conn.acmeHTTP(req.Domain, req.Email)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if !res.OK {
+		writeErr(w, 400, "申请失败: "+res.Msg)
+		return
+	}
+	notAfter := parseCertNotAfter(res.Cert)
+	c := &store.Cert{Name: req.Name, Domain: req.Domain, CertPEM: res.Cert, KeyPEM: res.Key,
+		Source: "acme-http", Provider: "http-01", NotAfter: notAfter, CreatedAt: time.Now().Unix()}
+	if err := a.st.UpsertCert(c); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	credsJSON, _ := json.Marshal(map[string]any{"server_id": req.ServerID})
+	_ = a.st.SaveACMEMeta(&store.ACMEMeta{CertName: req.Name, Domain: req.Domain, Email: req.Email,
+		Provider: "http-01", Creds: string(credsJSON)})
+	a.redeployCertUsers(req.Name)
+	writeJSON(w, map[string]any{"ok": true, "not_after": notAfter})
 }
 
 // redeployCertUsers 把引用该证书的 tls 入站所在服务器重新下发

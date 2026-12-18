@@ -164,6 +164,7 @@ func (a *API) routes() {
 	m.HandleFunc("GET /api/certs", a.auth(a.hListCerts))
 	m.HandleFunc("POST /api/certs", a.auth(a.hUploadCert))
 	m.HandleFunc("POST /api/certs/acme", a.auth(a.hACMECert))
+	m.HandleFunc("POST /api/certs/acme-http", a.auth(a.hACMEHTTP))
 	m.HandleFunc("DELETE /api/certs/{id}", a.auth(a.hDeleteCert))
 
 	m.HandleFunc("GET /api/subscriptions", a.auth(a.hListSubs))

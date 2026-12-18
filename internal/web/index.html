@@ -201,6 +201,17 @@ rules:
           <div class="row"><button class="pri" onclick="uploadCert()">上传</button></div>
         </div>
         <div class="card">
+          <h3>用节点申请证书（HTTP-01，支持 IP；Let's Encrypt 给 6 天短期证书，自动续）</h3>
+          <div class="row">
+            <input id="ahDomain" placeholder="域名或 IP（如 1.2.3.4）">
+            <input id="ahEmail" placeholder="邮箱">
+            <select id="ahServer"></select>
+            <input id="ahName" placeholder="证书名（可空）" style="width:160px">
+            <button class="pri" onclick="acmeHTTP()">申请</button>
+          </div>
+          <p class="muted">节点会临时占用 80 端口做 HTTP-01 验证；IP 证书签发后约 6 天过期，面板会在剩 2 天时自动续。</p>
+        </div>
+        <div class="card">
           <h3>ACME 自动申请（DNS-01）</h3>
           <div class="row">
             <input id="acmeDomain" placeholder="域名 如 tr.example.com">
@@ -364,6 +375,7 @@ function renderCerts(){
   }
   const sel=$('#inbCert');
   sel.innerHTML='<option value="">证书：默认路径</option>'+state.certs.map(c=>`<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('');
+  const ahs=$('#ahServer'); if(ahs) ahs.innerHTML=state.servers.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('');
 }
 let tpls=[];let tplActive='';
 async function renderTpl(){
@@ -467,6 +479,13 @@ async function uploadCert(){
   const d=await api('/api/certs',{method:'POST',body:JSON.stringify(body)});
   if(!d.ok){toast(d.error||'上传失败');return}
   $('#certName').value='';$('#certPem').value='';$('#keyPem').value='';toast('证书已保存');loadAll();
+}
+async function acmeHTTP(){
+  const body={domain:$('#ahDomain').value.trim(),email:$('#ahEmail').value.trim(),server_id:+$('#ahServer').value,name:$('#ahName').value.trim()};
+  toast('申请中（节点会占用 80 端口，约 10-30 秒）…',2000);
+  const d=await api('/api/certs/acme-http',{method:'POST',body:JSON.stringify(body)});
+  if(!d.ok){toast(d.error||'申请失败',7000);return}
+  toast('证书已签发: '+new Date(d.not_after*1000).toLocaleString());loadAll();
 }
 async function acmeCert(){
   const creds={};
