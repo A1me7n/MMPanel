@@ -39,6 +39,9 @@ func BuildConfig(specs []xray.InboundSpec) map[string]any {
 		"inbounds":  ins,
 		"outbounds": []any{map[string]any{"type": "direct", "tag": "direct"}},
 		"route":     map[string]any{"final": "direct"},
+		"experimental": map[string]any{
+			"clash_api": map[string]any{"external_controller": "127.0.0.1:9090"},
+		},
 	}
 	_ = statsInbounds
 	_ = statsUsers

@@ -125,12 +125,28 @@ CREATE TABLE IF NOT EXISTS users (
   used INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1,
   note TEXT NOT NULL DEFAULT '',
+  cycle_days INTEGER NOT NULL DEFAULT 0,
+  last_reset_at INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS user_inbounds (
   user_id INTEGER NOT NULL,
   inbound_id INTEGER NOT NULL,
   PRIMARY KEY (user_id, inbound_id)
+);
+CREATE TABLE IF NOT EXISTS security_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  ip TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL,
+  username TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS ip_bans (
+  ip TEXT PRIMARY KEY,
+  reason TEXT NOT NULL DEFAULT '',
+  banned_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS templates (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -189,6 +205,8 @@ func Open(path string) (*Store, error) {
 		"ALTER TABLE inbounds ADD COLUMN up INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE inbounds ADD COLUMN down INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE inbounds ADD COLUMN core TEXT NOT NULL DEFAULT 'xray'",
+		"ALTER TABLE users ADD COLUMN cycle_days INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE users ADD COLUMN last_reset_at INTEGER NOT NULL DEFAULT 0",
 	} {
 		_, _ = db.Exec(stmt)
 	}
@@ -540,12 +558,14 @@ type User struct {
 	Used         int64   `json:"used"`
 	Enabled      bool    `json:"enabled"`
 	Note         string  `json:"note"`
+	CycleDays    int64   `json:"cycle_days"`
+	LastResetAt  int64   `json:"last_reset_at"`
 	InboundIDs   []int64 `json:"inbound_ids"`
 	CreatedAt    int64   `json:"created_at"`
 }
 
 func (s *Store) ListUsers() ([]User, error) {
-	rows, err := s.db.Query("SELECT id,name,uuid,password,traffic_limit,expire_at,used,enabled,note,created_at FROM users ORDER BY id")
+	rows, err := s.db.Query("SELECT id,name,uuid,password,traffic_limit,expire_at,used,enabled,note,cycle_days,last_reset_at,created_at FROM users ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -554,7 +574,7 @@ func (s *Store) ListUsers() ([]User, error) {
 	for rows.Next() {
 		var u User
 		var en int
-		if err := rows.Scan(&u.ID, &u.Name, &u.UUID, &u.Password, &u.TrafficLimit, &u.ExpireAt, &u.Used, &en, &u.Note, &u.CreatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Name, &u.UUID, &u.Password, &u.TrafficLimit, &u.ExpireAt, &u.Used, &en, &u.Note, &u.CycleDays, &u.LastResetAt, &u.CreatedAt); err != nil {
 			return nil, err
 		}
 		u.Enabled = en != 0
@@ -570,8 +590,8 @@ func (s *Store) ListUsers() ([]User, error) {
 func (s *Store) GetUser(id int64) (*User, error) {
 	var u User
 	var en int
-	err := s.db.QueryRow("SELECT id,name,uuid,password,traffic_limit,expire_at,used,enabled,note,created_at FROM users WHERE id=?", id).
-		Scan(&u.ID, &u.Name, &u.UUID, &u.Password, &u.TrafficLimit, &u.ExpireAt, &u.Used, &en, &u.Note, &u.CreatedAt)
+	err := s.db.QueryRow("SELECT id,name,uuid,password,traffic_limit,expire_at,used,enabled,note,cycle_days,last_reset_at,created_at FROM users WHERE id=?", id).
+		Scan(&u.ID, &u.Name, &u.UUID, &u.Password, &u.TrafficLimit, &u.ExpireAt, &u.Used, &en, &u.Note, &u.CycleDays, &u.LastResetAt, &u.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -592,8 +612,8 @@ func (s *Store) CreateUser(u *User) error {
 	if u.CreatedAt == 0 {
 		u.CreatedAt = time.Now().Unix()
 	}
-	res, err := s.db.Exec("INSERT INTO users(name,uuid,password,traffic_limit,expire_at,used,enabled,note,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-		u.Name, u.UUID, u.Password, u.TrafficLimit, u.ExpireAt, u.Used, boolInt(u.Enabled), u.Note, u.CreatedAt)
+	res, err := s.db.Exec("INSERT INTO users(name,uuid,password,traffic_limit,expire_at,used,enabled,note,cycle_days,last_reset_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+		u.Name, u.UUID, u.Password, u.TrafficLimit, u.ExpireAt, u.Used, boolInt(u.Enabled), u.Note, u.CycleDays, u.LastResetAt, u.CreatedAt)
 	if err != nil {
 		return err
 	}
@@ -602,8 +622,8 @@ func (s *Store) CreateUser(u *User) error {
 }
 
 func (s *Store) UpdateUser(u *User) error {
-	_, err := s.db.Exec("UPDATE users SET name=?,traffic_limit=?,expire_at=?,enabled=?,note=? WHERE id=?",
-		u.Name, u.TrafficLimit, u.ExpireAt, boolInt(u.Enabled), u.Note, u.ID)
+	_, err := s.db.Exec("UPDATE users SET name=?,traffic_limit=?,expire_at=?,enabled=?,note=?,cycle_days=? WHERE id=?",
+		u.Name, u.TrafficLimit, u.ExpireAt, boolInt(u.Enabled), u.Note, u.CycleDays, u.ID)
 	if err != nil {
 		return err
 	}
@@ -670,6 +690,12 @@ func (s *Store) AddUserTraffic(name string, up, down int64) error {
 	return err
 }
 
+// ResetUserCycle 周期重置：用量清零、重新启用
+func (s *Store) ResetUserCycle(id int64, now int64) error {
+	_, err := s.db.Exec("UPDATE users SET used=0, last_reset_at=?, enabled=1 WHERE id=?", now, id)
+	return err
+}
+
 func (s *Store) DisableUser(id int64) error {
 	_, err := s.db.Exec("UPDATE users SET enabled=0 WHERE id=?", id)
 	return err
@@ -723,6 +749,95 @@ func (s *Store) UpsertCert(c *Cert) error {
 func (s *Store) DeleteCert(id int64) error {
 	_, err := s.db.Exec("DELETE FROM certs WHERE id=?", id)
 	return err
+}
+
+// ---------- 安全事件 / IP 封禁 ----------
+
+type SecurityEvent struct {
+	ID       int64  `json:"id"`
+	At       int64  `json:"at"`
+	IP       string `json:"ip"`
+	Kind     string `json:"kind"`
+	Username string `json:"username"`
+	Detail   string `json:"detail"`
+}
+
+type IPBan struct {
+	IP        string `json:"ip"`
+	Reason    string `json:"reason"`
+	BannedAt  int64  `json:"banned_at"`
+	ExpiresAt int64  `json:"expires_at"`
+}
+
+func (s *Store) AddSecurityEvent(ip, kind, username, detail string) {
+	_, _ = s.db.Exec("INSERT INTO security_events(at,ip,kind,username,detail) VALUES(?,?,?,?,?)",
+		time.Now().Unix(), ip, kind, username, detail)
+}
+
+func (s *Store) ListSecurityEvents(limit int) ([]SecurityEvent, error) {
+	rows, err := s.db.Query("SELECT id,at,ip,kind,username,detail FROM security_events ORDER BY id DESC LIMIT ?", limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SecurityEvent
+	for rows.Next() {
+		var e SecurityEvent
+		if err := rows.Scan(&e.ID, &e.At, &e.IP, &e.Kind, &e.Username, &e.Detail); err == nil {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) CountRecentLoginFail(ip string, since int64) int {
+	var n int
+	_ = s.db.QueryRow("SELECT COUNT(*) FROM security_events WHERE ip=? AND kind='login_fail' AND at>=?", ip, since).Scan(&n)
+	return n
+}
+
+func (s *Store) BanIP(ip, reason string, ttl int64) {
+	exp := int64(0)
+	if ttl > 0 {
+		exp = time.Now().Unix() + ttl
+	}
+	_, _ = s.db.Exec(`INSERT INTO ip_bans(ip,reason,banned_at,expires_at) VALUES(?,?,?,?)
+		ON CONFLICT(ip) DO UPDATE SET reason=excluded.reason, banned_at=excluded.banned_at, expires_at=excluded.expires_at`,
+		ip, reason, time.Now().Unix(), exp)
+}
+
+func (s *Store) IPBanned(ip string) (bool, int64) {
+	var exp int64
+	err := s.db.QueryRow("SELECT expires_at FROM ip_bans WHERE ip=?", ip).Scan(&exp)
+	if err != nil {
+		return false, 0
+	}
+	now := time.Now().Unix()
+	if exp > 0 && exp < now {
+		_, _ = s.db.Exec("DELETE FROM ip_bans WHERE ip=?", ip)
+		return false, 0
+	}
+	return true, exp
+}
+
+func (s *Store) ListBans() ([]IPBan, error) {
+	rows, err := s.db.Query("SELECT ip,reason,banned_at,expires_at FROM ip_bans ORDER BY banned_at DESC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []IPBan
+	for rows.Next() {
+		var b IPBan
+		if err := rows.Scan(&b.IP, &b.Reason, &b.BannedAt, &b.ExpiresAt); err == nil {
+			out = append(out, b)
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) UnbanIP(ip string) {
+	_, _ = s.db.Exec("DELETE FROM ip_bans WHERE ip=?", ip)
 }
 
 // ---------- 订阅模板 ----------

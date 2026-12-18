@@ -3,6 +3,8 @@ package main
 import (
 	"crypto/tls"
 	"encoding/json"
+	"io"
+	"sync"
 	"errors"
 	"flag"
 	"fmt"
@@ -82,6 +84,210 @@ func runMaster(args []string) {
 	}
 }
 
+// ---------- sing-box 流量累计（Clash API /connections 轮询 + wg show）----------
+
+var (
+	sbTrafficMu sync.Mutex
+	sbTraffic   = map[string][2]int64{} // inbound 名 -> {up, down}
+	connStateMu sync.Mutex
+	connState   = map[string][2]int64{} // conn id -> {up, down}
+	sbInboundsMu sync.Mutex
+	sbInbounds   []string // 最近一次下发的 sing-box 入站名
+)
+
+func sbAccumulate(name string, up, down int64) {
+	sbTrafficMu.Lock()
+	v := sbTraffic[name]
+	v[0] += up
+	v[1] += down
+	sbTraffic[name] = v
+	sbTrafficMu.Unlock()
+}
+
+func sbTake() map[string][2]int64 {
+	sbTrafficMu.Lock()
+	defer sbTrafficMu.Unlock()
+	out := sbTraffic
+	sbTraffic = map[string][2]int64{}
+	return out
+}
+
+func sbClashPoller() {
+	cl := &http.Client{Timeout: 4 * time.Second}
+	var lastUp, lastDown int64
+	for {
+		time.Sleep(300 * time.Millisecond)
+		resp, err := cl.Get("http://127.0.0.1:9090/connections")
+		if err != nil {
+			connStateMu.Lock()
+			connState = map[string][2]int64{}
+			connStateMu.Unlock()
+			lastUp, lastDown = 0, 0
+			continue
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		var doc struct {
+			UploadTotal   int64 `json:"uploadTotal"`
+			DownloadTotal int64 `json:"downloadTotal"`
+			Connections   []struct {
+				ID       string `json:"id"`
+				Upload   int64  `json:"upload"`
+				Download int64  `json:"download"`
+				Metadata struct {
+					Type string `json:"type"`
+				} `json:"metadata"`
+			} `json:"connections"`
+		}
+		if json.Unmarshal(body, &doc) != nil {
+			continue
+		}
+		if os.Getenv("MMP_DEBUG") != "" {
+			log.Printf("[sbpoll] conns=%d up=%d down=%d", len(doc.Connections), doc.UploadTotal, doc.DownloadTotal)
+		}
+		// 每个连接在本轮的新增
+		seen := map[string]bool{}
+		perInbound := map[string][2]int64{}
+		connStateMu.Lock()
+		for _, c := range doc.Connections {
+			seen[c.ID] = true
+			prev := connState[c.ID]
+			du, dd := c.Upload-prev[0], c.Download-prev[1]
+			if du < 0 {
+				du = 0
+			}
+			if dd < 0 {
+				dd = 0
+			}
+			if du > 0 || dd > 0 {
+				tag := c.Metadata.Type
+				if i := strings.LastIndex(tag, "/"); i >= 0 {
+					tag = tag[i+1:]
+				}
+				tag = strings.TrimPrefix(tag, "in-")
+				if tag != "" {
+					v := perInbound[tag]
+					v[0] += du
+					v[1] += dd
+					perInbound[tag] = v
+				}
+			}
+			connState[c.ID] = [2]int64{c.Upload, c.Download}
+		}
+		for id := range connState {
+			if !seen[id] {
+				delete(connState, id)
+			}
+		}
+		connStateMu.Unlock()
+
+		// 全局总量增量（包含轮询间隔内已关闭的连接）
+		duTotal := doc.UploadTotal - lastUp
+		ddTotal := doc.DownloadTotal - lastDown
+		lastUp, lastDown = doc.UploadTotal, doc.DownloadTotal
+		if duTotal < 0 {
+			duTotal = 0
+		}
+		if ddTotal < 0 {
+			ddTotal = 0
+		}
+		var sumUp, sumDown int64
+		for _, v := range perInbound {
+			sumUp += v[0]
+			sumDown += v[1]
+		}
+		remUp, remDown := duTotal-sumUp, ddTotal-sumDown
+		if remUp < 0 {
+			remUp = 0
+		}
+		if remDown < 0 {
+			remDown = 0
+		}
+		if (remUp > 0 || remDown > 0) && len(perInbound) == 0 {
+			// 间隔内连接太短没抓到：只有一个 sing-box 入站时全算它的
+			sbInboundsMu.Lock()
+			names := append([]string(nil), sbInbounds...)
+			sbInboundsMu.Unlock()
+			if len(names) == 1 {
+				perInbound[names[0]] = [2]int64{remUp, remDown}
+				remUp, remDown = 0, 0
+			} else if len(names) > 1 {
+				for _, n := range names {
+					perInbound[n] = [2]int64{remUp / int64(len(names)), remDown / int64(len(names))}
+				}
+				remUp, remDown = 0, 0
+			}
+		}
+		if (remUp > 0 || remDown > 0) && len(perInbound) > 0 {
+			// 把剩余量按已有归属的比例摊回各入站
+			for name, v := range perInbound {
+				if sumUp > 0 {
+					v[0] += remUp * v[0] / sumUp
+				}
+				if sumDown > 0 {
+					v[1] += remDown * v[1] / sumDown
+				}
+				perInbound[name] = v
+			}
+			// 因整除丢失的余数补给占比最大的入站
+			var best string
+			for name := range perInbound {
+				if best == "" || perInbound[name][0]+perInbound[name][1] > perInbound[best][0]+perInbound[best][1] {
+					best = name
+				}
+			}
+			if best != "" {
+				usedUp, usedDown := int64(0), int64(0)
+				for _, v := range perInbound {
+					usedUp += v[0]
+					usedDown += v[1]
+				}
+				b := perInbound[best]
+				b[0] += remUp - usedUp
+				b[1] += remDown - usedDown
+				perInbound[best] = b
+			}
+		}
+		for name, v := range perInbound {
+			if v[0] > 0 || v[1] > 0 {
+				sbAccumulate(name, v[0], v[1])
+			}
+		}
+	}
+}
+
+// wgTraffic 读取内核 wireguard 接口的转发计数（接口名 wg-<inbound 名>）
+func wgTraffic() map[string][2]int64 {
+	out := map[string][2]int64{}
+	ifaces, err := exec.Command("wg", "show", "interfaces").Output()
+	if err != nil {
+		return out
+	}
+	for _, iface := range strings.Fields(string(ifaces)) {
+		if !strings.HasPrefix(iface, "wg-") {
+			continue
+		}
+		b, err := exec.Command("wg", "show", iface, "transfer").Output()
+		if err != nil {
+			continue
+		}
+		var rx, tx int64
+		for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+			f := strings.Fields(line)
+			if len(f) >= 3 {
+				var a, c int64
+				_, _ = fmt.Sscanf(f[1], "%d", &a)
+				_, _ = fmt.Sscanf(f[2], "%d", &c)
+				rx += a
+				tx += c
+			}
+		}
+		name := strings.TrimPrefix(iface, "wg-")
+		out[name] = [2]int64{tx, rx} // up=tx(发出), down=rx(收到)
+	}
+	return out
+}
+
 func runAgent(args []string) {
 	fs := flag.NewFlagSet("agent", flag.ExitOnError)
 	master := fs.String("master", "", "主控地址，如 http://1.2.3.4:12889")
@@ -94,6 +300,8 @@ func runAgent(args []string) {
 	if *master == "" || *token == "" {
 		log.Fatal("agent 需要 --master 和 --token")
 	}
+
+	go sbClashPoller()
 
 	wsURL := strings.Replace(*master, "https://", "wss://", 1)
 	wsURL = strings.Replace(wsURL, "http://", "ws://", 1)
@@ -171,9 +379,7 @@ func writeFiles(files []agentFile) error {
 // queryTraffic 通过 xray api 查询各入站与各用户的流量（并清零计数器）
 func queryTraffic() (map[string]map[string]int64, error) {
 	bin, err := exec.LookPath("xray")
-	if err != nil {
-		return nil, errors.New("未找到 xray 可执行文件")
-	}
+	hasXray := err == nil
 	res := map[string]map[string]int64{}
 
 	runOn := func(server, pattern string) ([]struct {
@@ -234,18 +440,35 @@ func queryTraffic() (map[string]map[string]int64, error) {
 	}
 
 	// 入站维度
-	if stats, err := run("inbound>>>"); err == nil {
-		for _, st := range stats {
-			parts := strings.Split(st.Name, ">>>")
-			if len(parts) != 4 || parts[1] == "api" {
-				continue
+	if hasXray {
+		if stats, err := run("inbound>>>"); err == nil {
+			for _, st := range stats {
+				parts := strings.Split(st.Name, ">>>")
+				if len(parts) != 4 || parts[1] == "api" {
+					continue
+				}
+				add(strings.TrimPrefix(parts[1], "in-"), parts[3], toInt(st.Value))
 			}
-			add(strings.TrimPrefix(parts[1], "in-"), parts[3], toInt(st.Value))
 		}
-	} else {
-		return nil, fmt.Errorf("statsquery(inbound) 失败: %v", err)
+	}
+	// sing-box（Clash API 轮询累计）+ wireguard（内核计数）
+	sbt := sbTake()
+	if os.Getenv("MMP_DEBUG") != "" {
+		log.Printf("[traffic] sb=%v hasXray=%v", sbt, hasXray)
+	}
+	for name, v := range sbt {
+		res[name] = map[string]int64{"up": v[0], "down": v[1]}
+	}
+	for name, v := range wgTraffic() {
+		if cur, ok := res[name]; ok {
+			cur["up"] += v[0]
+			cur["down"] += v[1]
+		} else {
+			res[name] = map[string]int64{"up": v[0], "down": v[1]}
+		}
 	}
 	// 用户维度
+	if hasXray {
 	if stats, err := run("user>>>"); err == nil {
 		for _, st := range stats {
 			parts := strings.Split(st.Name, ">>>")
@@ -255,6 +478,7 @@ func queryTraffic() (map[string]map[string]int64, error) {
 			name := strings.TrimPrefix(strings.Split(parts[1], "@")[0], "u-")
 			add("user:"+name, parts[3], toInt(st.Value))
 		}
+	}
 	}
 	return res, nil
 }
@@ -266,6 +490,21 @@ func applySingBox(path, svc string, raw json.RawMessage) (string, error) {
 	var v any
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return "sing-box 配置 JSON 解析失败: " + err.Error(), err
+	}
+	if m, ok := v.(map[string]any); ok {
+		if ins, ok := m["inbounds"].([]any); ok {
+			var names []string
+			for _, it := range ins {
+				if im, ok := it.(map[string]any); ok {
+					if tag, _ := im["tag"].(string); strings.HasPrefix(tag, "in-") {
+						names = append(names, strings.TrimPrefix(tag, "in-"))
+					}
+				}
+			}
+			sbInboundsMu.Lock()
+			sbInbounds = names
+			sbInboundsMu.Unlock()
+		}
 	}
 	out, _ := json.MarshalIndent(v, "", "  ")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -347,23 +586,32 @@ func applyConfig(path, svc, sbPath, sbSvc string, files []agentFile, raw json.Ra
 			return "xray 配置校验失败: " + tail(string(tb), 300), err
 		}
 	}
-	// 重启服务
-	msg := ""
-	if rb, err := exec.Command("systemctl", "restart", svc).CombinedOutput(); err != nil {
-		return "xray 重启失败: " + tail(string(rb), 300), err
+	// 重启服务（xray / sing-box / wireguard 各自尝试，错误汇总返回）
+	var msgs, errs []string
+	if len(raw) > 0 && string(raw) != "null" {
+		if rb, err := exec.Command("systemctl", "restart", svc).CombinedOutput(); err != nil {
+			errs = append(errs, "xray 重启失败: "+tail(string(rb), 200))
+		} else {
+			msgs = append(msgs, "配置已写入并重启 "+svc)
+		}
 	}
-	msg = "配置已写入并重启 " + svc
 	if sbm, err := applySingBox(sbPath, sbSvc, sbc); err != nil {
-		return msg + "；" + sbm, err
+		errs = append(errs, sbm)
 	} else if sbm != "" {
-		msg += "；" + sbm
+		msgs = append(msgs, sbm)
 	}
 	if wgm, err := applyWireGuard(wgc); err != nil {
-		return msg + "；" + wgm, err
+		errs = append(errs, wgm)
 	} else if wgm != "" {
-		msg += "；" + wgm
+		msgs = append(msgs, wgm)
 	}
-	return msg, nil
+	if len(errs) > 0 {
+		return strings.Join(msgs, "；"), errors.New(strings.Join(errs, "；"))
+	}
+	if len(msgs) == 0 {
+		return "已写入配置", nil
+	}
+	return strings.Join(msgs, "；"), nil
 }
 
 func isActive(svc string) bool {

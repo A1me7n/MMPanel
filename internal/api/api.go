@@ -72,14 +72,9 @@ func (a *API) trafficLoop() {
 			if err != nil {
 				continue
 			}
-			for name, v := range r.Traffic {
-				if strings.HasPrefix(name, "user:") {
-					_ = a.st.AddUserTraffic(strings.TrimPrefix(name, "user:"), v["up"], v["down"])
-				} else {
-					_ = a.st.AddInboundTraffic(id, name, v["up"], v["down"])
-				}
-			}
+			a.applyTraffic(id, r.Traffic)
 		}
+		a.enforceUsers()
 	}
 }
 
@@ -152,6 +147,10 @@ func (a *API) routes() {
 	m.HandleFunc("GET /api/logs", a.auth(a.hLogs))
 	m.HandleFunc("GET /api/backup/download", a.auth(a.hBackup))
 	m.HandleFunc("POST /api/backup/restore", a.auth(a.hRestore))
+	m.HandleFunc("GET /api/security/events", a.auth(a.hSecurityEvents))
+	m.HandleFunc("GET /api/security/bans", a.auth(a.hSecurityBans))
+	m.HandleFunc("DELETE /api/security/bans/{ip}", a.auth(a.hUnban))
+	m.HandleFunc("POST /api/servers/{id}/ping", a.auth(a.hPingServer))
 	m.HandleFunc("GET /api/2fa/status", a.auth(a.hTOTPStatus))
 	m.HandleFunc("POST /api/2fa/setup", a.auth(a.hTOTPSetup))
 	m.HandleFunc("POST /api/2fa/enable", a.auth(a.hTOTPEnable))
@@ -194,11 +193,22 @@ func (a *API) hLogin(w http.ResponseWriter, r *http.Request) {
 		Username, Password, Code string
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
+	ip := clientIP(r)
+	if banned, exp := a.st.IPBanned(ip); banned {
+		writeErr(w, 403, fmt.Sprintf("该 IP 已被封禁（到 %s）", time.Unix(exp, 0).Format("15:04:05")))
+		return
+	}
 	id, ok := a.st.CheckLogin(req.Username, req.Password)
 	if !ok {
+		a.st.AddSecurityEvent(ip, "login_fail", req.Username, "")
+		if a.st.CountRecentLoginFail(ip, time.Now().Unix()-600) >= 5 {
+			a.st.BanIP(ip, "10 分钟内登录失败 5 次", 600)
+			a.notify("🚫 MMPanel: IP " + ip + " 登录失败过多，已封禁 10 分钟")
+		}
 		writeErr(w, 401, "用户名或密码错误")
 		return
 	}
+	a.st.AddSecurityEvent(ip, "login_ok", req.Username, "")
 	if a.totpEnabled() {
 		if req.Code == "" {
 			writeJSON(w, map[string]any{"ok": false, "need_2fa": true, "error": "需要两步验证码"})

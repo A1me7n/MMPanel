@@ -6,7 +6,7 @@
 > 纯 Go 单二进制（主控和 Agent 同一个程序），SQLite 存储，前端内嵌。
 > 不依赖 Docker / Node / PostgreSQL。
 
-## 功能（v0.5 已实现）
+## 功能（v0.6 已实现）
 
 - **Master-Agent 架构**：Agent 通过 WebSocket 连回主控（自动重连），主控下发 Xray 配置、Agent 落盘 + 校验 + 重启
 - **服务器管理**：添加/删除/改地址、轮换 token、一键安装命令（curl 一条命令装 Agent）
@@ -28,6 +28,10 @@
 - **订阅 6 种格式**：Clash/mihomo/stash、V2Ray(base64)、sing-box、Surge、Loon、QuantumultX；按 `?format=` 或 UA 自动识别（Surge/Loon/Quantumult/stash 都认）；Surge/Loon/QX 三种按公开语法生成，**还没用真实客户端验证过**
 - **订阅过期/超额拦截**：`/sub/<token>` 命中过期或超额返回 403
 - **ACME 自动续期**：每天检查 `source=acme` 证书，到期前 15 天内自动重签并下发到引用它的服务器（凭据存本地 sqlite `acme_meta` 表）
+- **sing-box / WireGuard 流量计数**：agent 每 300ms 轮询 sing-box 的 Clash API（`/connections` + 全局 upload/download 总量）按入站归属；WireGuard 读 `wg show transfer`。这样 hysteria2/anytls/wg 也进流量日账了（sing-box 用户无 per-user 计数，只有入站级）
+- **用户流量周期重置**：用户可设 `cycle_days`，到期自动清零用量并恢复启用（在 60s 轮询里检查）
+- **登录安全**：每次登录成功/失败写 `security_events`；同一 IP 10 分钟内失败 5 次自动封禁 10 分钟（`ip_bans`，可手动解封），并走通知
+- **延迟测速**：服务器页「测延迟」→ 主控对本机到每个入站端口做 3 次 TCP 握手测 RTT
 - **流量日账**：按天按用户/入站落库（`traffic_daily`），「流量」页看近 7/30/90 天柱状图 + 用户/入站排行
 - **订阅模板**：Clash 模板 YAML 存库，占位符 `{{proxies}}`/`{{proxy-groups}}`/`{{rules}}`/`{{name}}`，可设为默认；「模板」页编辑
 - **日志**：读 journald 的 mmpanel 日志（最近 N 行 / 下载 2000 行）
@@ -140,9 +144,10 @@ internal/web/index.html   单页前端（go:embed）
 
 保存即生效（DNS 记录会自动建）。这样登录 cookie 才走 HTTPS。也可以自己在 nginx 上做 443 反代。
 
-## 已知限制（v0.5）
+## 已知限制（v0.6）
 
-- sing-box 核心的入站（hysteria2/anytls）与 WireGuard **没有流量计数** → 「流量日账」和用户配额只看 xray 入站
+- sing-box 入站有入站级流量计数（1s 轮询 Clash API），**没有用户级**计数 → sing-box 入站上挂的用户不参与配额判定
+- 周期重置、到期停用都是 60 秒轮询判定，不是精确到秒
 - 订阅模板只支持 Clash 格式（其它格式还是内置生成）
 - 没有套餐/周期体系、没有节点库、没有转发链/负载均衡/反隧道（自用暂时不做）
 

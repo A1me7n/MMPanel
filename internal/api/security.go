@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -174,6 +176,88 @@ func (a *API) hTOTPDisable(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) hTOTPStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true, "enabled": a.totpEnabled()})
+}
+
+func clientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		return strings.TrimSpace(strings.Split(xff, ",")[0])
+	}
+	if cf := r.Header.Get("CF-Connecting-IP"); cf != "" {
+		return cf
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func (a *API) hSecurityEvents(w http.ResponseWriter, r *http.Request) {
+	limit := 100
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 1000 {
+			limit = n
+		}
+	}
+	list, err := a.st.ListSecurityEvents(limit)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if list == nil {
+		list = []store.SecurityEvent{}
+	}
+	writeJSON(w, map[string]any{"ok": true, "data": list})
+}
+
+func (a *API) hSecurityBans(w http.ResponseWriter, r *http.Request) {
+	list, err := a.st.ListBans()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if list == nil {
+		list = []store.IPBan{}
+	}
+	writeJSON(w, map[string]any{"ok": true, "data": list})
+}
+
+func (a *API) hUnban(w http.ResponseWriter, r *http.Request) {
+	a.st.UnbanIP(r.PathValue("ip"))
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+// hPingServer 主控直接 TCP 连接该服务器的入站端口，测握手延迟
+func (a *API) hPingServer(w http.ResponseWriter, r *http.Request) {
+	sv, err := a.st.GetServer(idParam(r))
+	if err != nil || sv == nil {
+		writeErr(w, 404, "服务器不存在")
+		return
+	}
+	inbs, _ := a.st.ListInbounds(sv.ID)
+	var results []map[string]any
+	for _, in := range inbs {
+		if !in.Enabled {
+			continue
+		}
+		addr := net.JoinHostPort(sv.Address, strconv.Itoa(in.Port))
+		best := int64(-1)
+		ok := 0
+		for i := 0; i < 3; i++ {
+			t0 := time.Now()
+			c, err := net.DialTimeout("tcp", addr, 3*time.Second)
+			if err == nil {
+				ms := time.Since(t0).Milliseconds()
+				_ = c.Close()
+				ok++
+				if best < 0 || ms < best {
+					best = ms
+				}
+			}
+		}
+		results = append(results, map[string]any{"name": in.Name, "addr": addr, "ok": ok, "best_ms": best})
+	}
+	writeJSON(w, map[string]any{"ok": true, "data": results})
 }
 
 var _ = store.Cert{}

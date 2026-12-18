@@ -134,7 +134,11 @@ rules:
       </div>
       <div id="logsView" class="hidden">
         <div class="row"><button class="pri" onclick="loadLogs()">刷新</button><button onclick="location.href='/api/logs?lines=2000'" >下载 2000 行</button></div>
-        <pre id="logBox" style="max-height:600px;overflow:auto;white-space:pre-wrap"></pre>
+        <pre id="logBox" style="max-height:360px;overflow:auto;white-space:pre-wrap"></pre>
+        <div class="card"><h3>登录安全事件</h3>
+          <table><thead><tr><th>时间</th><th>IP</th><th>类型</th><th>用户</th></tr></thead><tbody id="secBody"></tbody></table>
+        </div>
+        <div class="card"><h3>IP 封禁</h3><div id="banBox" class="muted"></div></div>
       </div>
       <div id="trafficView" class="hidden">
         <div class="row"><select id="trDays" onchange="renderTraffic()"><option value="7">近 7 天</option><option value="30" selected>近 30 天</option><option value="90">近 90 天</option></select>
@@ -148,10 +152,11 @@ rules:
           <input id="usrName" placeholder="用户名（字母/数字/-/_）" style="width:180px">
           <input id="usrQuota" type="number" placeholder="流量上限 GB（0=不限）" style="width:170px">
           <input id="usrExpire" type="date" title="到期日">
+          <input id="usrCycle" type="number" placeholder="周期重置天数(0=不重置)" style="width:170px">
           <button class="pri" onclick="addUser()">添加用户</button>
         </div>
         <div id="usrInbounds" class="row muted"></div>
-        <table><thead><tr><th>用户</th><th>状态</th><th>已用/上限</th><th>到期</th><th>节点</th><th>订阅链接</th><th></th></tr></thead>
+        <table><thead><tr><th>用户</th><th>状态</th><th>已用/上限</th><th>周期</th><th>到期</th><th>节点</th><th>订阅链接</th><th></th></tr></thead>
         <tbody id="usrBody"></tbody></table>
       </div>
       <div id="settingsView" class="hidden">
@@ -268,6 +273,7 @@ function renderServers(){
       <td>${s.xray_running?'✅':'—'}</td><td class="muted">${s.last_seen?new Date(s.last_seen*1000).toLocaleString():'-'}</td>
       <td style="white-space:nowrap">
         <button onclick="installCmd(${s.id})">安装</button>
+        <button onclick="pingServer(${s.id})">测延迟</button>
         <button onclick="deployServer(${s.id})">部署</button>
         <button class="del" onclick="delServer(${s.id})">删除</button>
       </td>`;
@@ -373,7 +379,15 @@ async function saveTpl(){
   toast('已保存并设为默认');tpls._cur=d.data.id;$('#tplBody').value='';renderTpl();
 }
 async function unsetTpl(){const d=await api('/api/templates',{method:'POST',body:JSON.stringify({id:tpls._cur||0,name:$('#tplName').value||'x',content:$('#tplBody').value||'x',active:false})});toast('已保存（未设为默认）');renderTpl();}
-async function loadLogs(){const d=await api('/api/logs?lines=300');$('#logBox').textContent=(d.lines||[]).join('\n')}
+async function loadLogs(){const d=await api('/api/logs?lines=300');$('#logBox').textContent=(d.lines||[]).join('\n');
+  const ev=await api('/api/security/events?limit=50');
+  $('#secBody').innerHTML=(ev.data||[]).map(e=>`<tr><td class="muted">${new Date(e.at*1000).toLocaleString()}</td><td class="mono">${esc(e.ip)}</td><td>${esc(e.kind)}</td><td>${esc(e.username)}</td></tr>`).join('')||'<tr><td colspan=4 class="muted">暂无</td></tr>';
+  const bn=await api('/api/security/bans');
+  $('#banBox').innerHTML=(bn.data||[]).map(b=>`<span class="tag">${esc(b.ip)} ${b.expires_at?('到 '+new Date(b.expires_at*1000).toLocaleTimeString()):'永久'} <a href="#" onclick="unban('${esc(b.ip)}');return false">解封</a></span>`).join(' ')||'没有封禁中的 IP';
+}
+async function unban(ip){await api('/api/security/bans/'+encodeURIComponent(ip),{method:'DELETE'});loadLogs()}
+async function pingServer(id){const d=await api('/api/servers/'+id+'/ping',{method:'POST',body:JSON.stringify({})});
+  toast(d.ok?(d.data||[]).map(x=>`${x.name} ${x.addr} — ${x.ok}/3 通, 最低 ${x.best_ms}ms`).join('\n')||'没有入站':'测速失败');}
 async function renderTraffic(){
   const days=$('#trDays').value;
   const d=await api('/api/traffic/daily?days='+days);
@@ -394,7 +408,7 @@ function renderUsers(){
     const tr=document.createElement('tr');
     tr.innerHTML=`<td>${esc(u.name)}</td><td>${u.enabled?'<span class="tag on">启用</span>':'<span class="tag off">停用</span>'}</td>
       <td class="mono">${fmtBytes(u.used)} / ${u.traffic_limit?fmtBytes(u.traffic_limit):'∞'}</td>
-      <td class="muted">${exp}</td><td class="muted">${u.inbound_ids.length}</td>
+      <td class="muted">${u.cycle_days?u.cycle_days+'天':'—'}</td><td class="muted">${exp}</td><td class="muted">${u.inbound_ids.length}</td>
       <td class="mono"><a href="${url}" target="_blank">复制</a></td>
       <td style="white-space:nowrap"><button onclick="copyText('${url}')">复制</button> <button onclick="deployUser(${u.id})">部署</button> <button class="del" onclick="delUser(${u.id})">删除</button></td>`;
     tb.appendChild(tr);
@@ -407,9 +421,10 @@ async function addUser(){
   const ids=[...document.querySelectorAll('#usrInbounds input:checked')].map(x=>+x.value);
   const gb=+$('#usrQuota').value||0;
   const exp=$('#usrExpire').value?Math.floor(new Date($('#usrExpire').value+'T23:59:59').getTime()/1000):0;
-  const d=await api('/api/users',{method:'POST',body:JSON.stringify({name,traffic_limit:gb*1024*1024*1024,expire_at:exp,inbound_ids:ids})});
+  const cyc=+$('#usrCycle').value||0;
+  const d=await api('/api/users',{method:'POST',body:JSON.stringify({name,traffic_limit:gb*1024*1024*1024,expire_at:exp,cycle_days:cyc,inbound_ids:ids})});
   if(!d.ok){toast(d.error||'失败');return}
-  $('#usrName').value='';$('#usrQuota').value='';loadAll();
+  $('#usrName').value='';$('#usrQuota').value='';$('#usrCycle').value='';loadAll();
 }
 async function delUser(id){if(!confirm('删除该用户？'))return;await api('/api/users/'+id,{method:'DELETE'});loadAll()}
 async function deployUser(id){const d=await api('/api/users/'+id+'/deploy',{method:'POST',body:JSON.stringify({})});toast(d.ok?'✅ '+(d.message||'已下发'):'❌ '+(d.error||''));}

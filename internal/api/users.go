@@ -41,6 +41,7 @@ type userReq struct {
 	ExpireAt     int64   `json:"expire_at"`
 	Enabled      *bool   `json:"enabled"`
 	Note         string  `json:"note"`
+	CycleDays    int64   `json:"cycle_days"`
 	InboundIDs   []int64 `json:"inbound_ids"`
 }
 
@@ -56,7 +57,8 @@ func (a *API) hCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := &store.User{Name: req.Name, UUID: xray.NewUUID(), Password: xray.RandomPassword(),
-		TrafficLimit: req.TrafficLimit, ExpireAt: req.ExpireAt, Enabled: true, Note: req.Note, InboundIDs: req.InboundIDs}
+		TrafficLimit: req.TrafficLimit, ExpireAt: req.ExpireAt, Enabled: true, Note: req.Note,
+		CycleDays: req.CycleDays, LastResetAt: time.Now().Unix(), InboundIDs: req.InboundIDs}
 	if err := a.st.CreateUser(u); err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -92,6 +94,9 @@ func (a *API) hUpdateUser(w http.ResponseWriter, r *http.Request) {
 		u.Enabled = *req.Enabled
 	}
 	u.Note = req.Note
+	if req.CycleDays >= 0 {
+		u.CycleDays = req.CycleDays
+	}
 	if req.InboundIDs != nil {
 		u.InboundIDs = req.InboundIDs
 	}
@@ -194,6 +199,13 @@ func (a *API) enforceUsers() {
 	now := time.Now().Unix()
 	for i := range list {
 		u := &list[i]
+		// 周期重置：按 cycle_days 清空用量并恢复启用
+		if u.CycleDays > 0 && u.LastResetAt > 0 && now-u.LastResetAt >= u.CycleDays*86400 {
+			_ = a.st.ResetUserCycle(u.ID, now)
+			a.notify("🔄 MMPanel: 用户「" + u.Name + "」流量周期重置")
+			a.deployUserInbounds(u)
+			continue
+		}
 		if !u.Enabled {
 			continue
 		}
