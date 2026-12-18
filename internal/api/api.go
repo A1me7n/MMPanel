@@ -489,6 +489,19 @@ func fillDefaults(req *inboundReq) map[string]any {
 		}
 	}
 	switch req.Protocol {
+	case "socks":
+		set("username", "mm"+randID()[:6])
+		set("password", xray.RandomPassword())
+		if req.Security == "" {
+			req.Security = "none"
+		}
+	case "tuic":
+		set("uuid", xray.NewUUID())
+		set("password", xray.RandomPassword())
+		set("sni", "www.example.com")
+		if req.Security == "" {
+			req.Security = "tls"
+		}
 	case "hysteria2", "anytls":
 		set("password", xray.RandomPassword())
 		set("sni", "www.example.com")
@@ -573,6 +586,19 @@ func (a *API) hCreateInbound(w http.ResponseWriter, r *http.Request) {
 		req.Security = "none"
 	}
 	p := fillDefaults(&req)
+	if req.Transport == "xhttp" {
+		if v, _ := p["path"].(string); v == "" {
+			p["path"] = "/" + randID()
+			if len(p["path"].(string)) < 4 {
+				p["path"] = "/xhttp"
+			}
+		}
+		if v, _ := p["host"].(string); v == "" {
+			if sn, _ := p["sni"].(string); sn != "" {
+				p["host"] = sn
+			}
+		}
+	}
 	if req.Core == "" {
 		if sb.IsSingBoxProto(req.Protocol) {
 			req.Core = "sing-box"

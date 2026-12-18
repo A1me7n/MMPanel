@@ -12,11 +12,7 @@ import (
 
 // IsSingBoxProto 判断某协议是否走 sing-box 核心
 func IsSingBoxProto(p string) bool {
-	switch p {
-	case "hysteria2", "anytls", "wireguard", "tuic", "vmess", "vless", "trojan", "shadowsocks":
-		return p == "hysteria2" || p == "anytls" || p == "wireguard" || p == "tuic"
-	}
-	return false
+	return p == "hysteria2" || p == "anytls" || p == "wireguard" || p == "tuic"
 }
 
 // BuildConfig 生成 sing-box 服务端配置
@@ -83,6 +79,16 @@ func buildInbound(s xray.InboundSpec) map[string]any {
 			"type": "anytls", "tag": tag, "listen": "::", "listen_port": s.Port,
 			"users": users, "tls": tls,
 		}
+	case "tuic":
+		tu := []any{map[string]any{"uuid": s.UUID, "password": s.Password}}
+		for _, c := range s.Clients {
+			tu = append(tu, map[string]any{"uuid": c.UUID, "password": defaultStr(c.Password, s.Password)})
+		}
+		return map[string]any{
+			"type": "tuic", "tag": tag, "listen": "::", "listen_port": s.Port,
+			"users": tu, "congestion_control": "bbr",
+			"tls": map[string]any{"enabled": true, "certificate_path": cp, "key_path": kp, "alpn": []string{"h3"}},
+		}
 
 	}
 	return map[string]any{}
@@ -136,6 +142,12 @@ func ShareLink(s xray.InboundSpec, addr, label string) string {
 	case "anytls":
 		q.Set("sni", defaultStr(s.SNI, defaultStr(s.ServerName, s.Host)))
 		return fmt.Sprintf("anytls://%s@%s:%d?%s#%s", url.QueryEscape(s.Password), addr, s.Port, q.Encode(), url.PathEscape(label))
+	case "tuic":
+		q.Set("sni", defaultStr(s.SNI, defaultStr(s.ServerName, s.Host)))
+		q.Set("congestion_control", "bbr")
+		q.Set("alpn", "h3")
+		q.Set("udp_relay_mode", "native")
+		return fmt.Sprintf("tuic://%s:%s@%s:%d?%s#%s", s.UUID, url.QueryEscape(s.Password), addr, s.Port, q.Encode(), url.PathEscape(label))
 	case "wireguard":
 		q.Set("public-key", s.ServerPublicKey)
 		q.Set("address", defaultStr(s.Target, "172.19.0.2/32"))
@@ -163,6 +175,9 @@ func ClashProxy(s xray.InboundSpec, addr, label string) map[string]any {
 		return p
 	case "anytls":
 		return map[string]any{"name": label, "type": "anytls", "server": addr, "port": s.Port, "password": s.Password, "sni": sni, "client-fingerprint": "chrome"}
+	case "tuic":
+		return map[string]any{"name": label, "type": "tuic", "server": addr, "port": s.Port, "uuid": s.UUID,
+			"password": s.Password, "sni": sni, "alpn": []string{"h3"}, "congestion-controller": "bbr", "udp-relay-mode": "native"}
 	case "wireguard":
 		return map[string]any{"name": label, "type": "wireguard", "server": addr, "port": s.Port,
 			"private-key": s.ClientPrivateKey, "public-key": s.ServerPublicKey, "ip": defaultStr(s.Target, "172.19.0.2/32"),
@@ -188,6 +203,10 @@ func SingBoxOutbound(s xray.InboundSpec, addr, label string) map[string]any {
 	case "anytls":
 		return map[string]any{"type": "anytls", "tag": label, "server": addr, "server_port": s.Port,
 			"password": s.Password, "tls": map[string]any{"enabled": true, "server_name": sni, "insecure": true}}
+	case "tuic":
+		return map[string]any{"type": "tuic", "tag": label, "server": addr, "server_port": s.Port,
+			"uuid": s.UUID, "password": s.Password, "congestion_control": "bbr",
+			"tls": map[string]any{"enabled": true, "server_name": sni, "alpn": []string{"h3"}, "insecure": true}}
 	case "wireguard":
 		o := map[string]any{"type": "wireguard", "tag": label, "server": addr, "server_port": s.Port,
 			"private_key": s.ClientPrivateKey, "peer_public_key": s.ServerPublicKey,

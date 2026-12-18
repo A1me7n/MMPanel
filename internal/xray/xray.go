@@ -28,7 +28,9 @@ type InboundSpec struct {
 	ServerName string `json:"server_name,omitempty"` // reality serverNames
 	Target    string `json:"target,omitempty"`       // reality target e.g. www.microsoft.com:443
 	Password  string `json:"password,omitempty"`     // trojan / ss
+	Username  string `json:"username,omitempty"`     // socks 用户名
 	Method    string `json:"method,omitempty"`       // ss 加密方式
+	Mode      string `json:"mode,omitempty"`         // xhttp mode
 	CertName  string `json:"cert_name,omitempty"`    // tls 用的证书名（证书库里）
 	ClientPrivateKey string `json:"client_private_key,omitempty"` // wireguard 客户端私钥
 	ServerPublicKey  string `json:"server_public_key,omitempty"`  // wireguard 服务端公钥
@@ -127,6 +129,14 @@ func buildInbound(s InboundSpec) map[string]any {
 			"password": s.Password,
 			"network":  "tcp,udp",
 		}
+	case "socks":
+		accs := []any{}
+		auth := "noauth"
+		if s.Username != "" {
+			auth = "password"
+			accs = append(accs, map[string]any{"user": s.Username, "pass": s.Password})
+		}
+		in["settings"] = map[string]any{"auth": auth, "accounts": accs, "udp": true}
 	}
 
 	stream := map[string]any{"network": defaultStr(s.Transport, "tcp")}
@@ -165,6 +175,14 @@ func buildInbound(s InboundSpec) map[string]any {
 			"headers": map[string]any{"Host": s.Host},
 		}
 	}
+	if s.Transport == "xhttp" {
+		stream["network"] = "xhttp"
+		stream["xhttpSettings"] = map[string]any{
+			"path": defaultStr(s.Path, "/"),
+			"host": s.Host,
+			"mode": defaultStr(s.Mode, "auto"),
+		}
+	}
 	in["streamSettings"] = stream
 	return in
 }
@@ -200,10 +218,13 @@ func ShareLink(s InboundSpec, addr, label string) string {
 			q.Set("security", "tls")
 			q.Set("sni", s.SNI)
 		}
-		if s.Transport == "ws" {
+		if s.Transport == "ws" || s.Transport == "xhttp" {
 			q.Set("path", defaultStr(s.Path, "/"))
 			if s.Host != "" {
 				q.Set("host", s.Host)
+			}
+			if s.Transport == "xhttp" {
+				q.Set("mode", defaultStr(s.Mode, "auto"))
 			}
 		}
 		return fmt.Sprintf("vless://%s@%s:%d?%s#%s", s.UUID, addr, s.Port, q.Encode(), url.PathEscape(label))
@@ -221,7 +242,7 @@ func ShareLink(s InboundSpec, addr, label string) string {
 		q.Set("security", "tls")
 		q.Set("sni", s.SNI)
 		q.Set("type", defaultStr(s.Transport, "tcp"))
-		if s.Transport == "ws" {
+		if s.Transport == "ws" || s.Transport == "xhttp" {
 			q.Set("path", defaultStr(s.Path, "/"))
 			if s.Host != "" {
 				q.Set("host", s.Host)
@@ -231,6 +252,12 @@ func ShareLink(s InboundSpec, addr, label string) string {
 	case "shadowsocks":
 		creds := base64.RawURLEncoding.EncodeToString([]byte(defaultStr(s.Method, "2022-blake3-aes-128-gcm") + ":" + s.Password))
 		return fmt.Sprintf("ss://%s@%s:%d#%s", creds, addr, s.Port, url.PathEscape(label))
+	case "socks":
+		cred := ""
+		if s.Username != "" {
+			cred = base64.RawURLEncoding.EncodeToString([]byte(s.Username + ":" + s.Password)) + "@"
+		}
+		return fmt.Sprintf("socks://%s%s:%d#%s", cred, addr, s.Port, url.PathEscape(label))
 	}
 	return ""
 }
@@ -269,6 +296,10 @@ func ClashProxy(s InboundSpec, addr, label string) map[string]any {
 		if s.Transport == "ws" {
 			p["ws-opts"] = map[string]any{"path": defaultStr(s.Path, "/"), "headers": map[string]any{"Host": s.Host}}
 		}
+		if s.Transport == "xhttp" {
+			p["network"] = "xhttp"
+			p["xhttp-opts"] = map[string]any{"path": defaultStr(s.Path, "/"), "host": s.Host, "mode": defaultStr(s.Mode, "auto")}
+		}
 		return p
 	case "vmess":
 		p := map[string]any{
@@ -282,6 +313,10 @@ func ClashProxy(s InboundSpec, addr, label string) map[string]any {
 		}
 		if s.Transport == "ws" {
 			p["ws-opts"] = map[string]any{"path": defaultStr(s.Path, "/"), "headers": map[string]any{"Host": s.Host}}
+		}
+		if s.Transport == "xhttp" {
+			p["network"] = "xhttp"
+			p["xhttp-opts"] = map[string]any{"path": defaultStr(s.Path, "/"), "host": s.Host, "mode": defaultStr(s.Mode, "auto")}
 		}
 		return p
 	case "trojan":
@@ -299,6 +334,13 @@ func ClashProxy(s InboundSpec, addr, label string) map[string]any {
 			"name": label, "type": "ss", "server": addr, "port": s.Port,
 			"cipher": defaultStr(s.Method, "2022-blake3-aes-128-gcm"), "password": s.Password, "udp": true,
 		}
+	case "socks":
+		p := map[string]any{"name": label, "type": "socks5", "server": addr, "port": s.Port, "udp": true}
+		if s.Username != "" {
+			p["username"] = s.Username
+			p["password"] = s.Password
+		}
+		return p
 	}
 	return nil
 }
@@ -327,6 +369,9 @@ func SingBoxOutbound(s InboundSpec, addr, label string) map[string]any {
 		if s.Transport == "ws" {
 			o["transport"] = map[string]any{"type": "ws", "path": defaultStr(s.Path, "/"), "headers": map[string]any{"Host": s.Host}}
 		}
+		if s.Transport == "xhttp" {
+			return nil // sing-box 不支持 xhttp
+		}
 		return o
 	case "vmess":
 		o := map[string]any{"type": "vmess", "tag": label, "server": addr, "server_port": s.Port, "uuid": s.UUID, "security": "auto"}
@@ -347,6 +392,13 @@ func SingBoxOutbound(s InboundSpec, addr, label string) map[string]any {
 	case "shadowsocks":
 		return map[string]any{"type": "shadowsocks", "tag": label, "server": addr, "server_port": s.Port,
 			"method": defaultStr(s.Method, "2022-blake3-aes-128-gcm"), "password": s.Password}
+	case "socks":
+		o := map[string]any{"type": "socks", "tag": label, "server": addr, "server_port": s.Port, "version": "5"}
+		if s.Username != "" {
+			o["username"] = s.Username
+			o["password"] = s.Password
+		}
+		return o
 	}
 	return nil
 }

@@ -11,8 +11,8 @@
 - **Master-Agent 架构**：Agent 通过 WebSocket 连回主控（自动重连），主控下发 Xray 配置、Agent 落盘 + 校验 + 重启
 - **服务器管理**：添加/删除/改地址、轮换 token、一键安装命令（curl 一条命令装 Agent）
 - **入站管理**：7 种协议
-  - xray 核心：VLESS（含 REALITY，自动生成 x25519 密钥对）/ VMess / Trojan / Shadowsocks；传输 tcp / ws
-  - sing-box 核心：**Hysteria2** / **AnyTLS**（自动补 password、SNI，证书来自证书库）
+  - xray 核心：VLESS（含 REALITY）/ VMess / Trojan / Shadowsocks / **SOCKS5**；传输 tcp / ws / **xhttp**（vless/vmess+reality/xhttp）
+  - sing-box 核心：**Hysteria2** / **AnyTLS** / **TUIC**（bbr + h3，证书来自证书库）
   - 内核 WireGuard：生成 `/etc/wireguard/wg-<name>.conf`（含 iptables NAT 规则），Agent 用 `wg-quick up` 拉起
   - 协议决定核心（自动），部署时同时下发 xray 配置、sing-box 配置、wireguard 配置和证书文件
 - **Xray 配置自动生成**：stats、sniffing、geoip:private 阻断、freedom/blackhole 出站

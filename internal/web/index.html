@@ -95,10 +95,12 @@ pre{background:#0a0c10;border:1px solid var(--line);border-radius:8px;padding:10
             <option value="vless">VLESS</option><option value="vmess">VMess</option>
             <option value="trojan">Trojan</option><option value="shadowsocks">Shadowsocks</option>
             <option value="hysteria2">Hysteria2 (sing-box)</option><option value="anytls">AnyTLS (sing-box)</option>
-            <option value="wireguard">WireGuard (sing-box)</option>
+            <option value="tuic">TUIC (sing-box)</option>
+            <option value="socks">SOCKS5 (xray)</option>
+            <option value="wireguard">WireGuard (wg-quick)</option>
           </select>
           <input id="inbPort" type="number" placeholder="端口" style="width:90px">
-          <select id="inbTransport"><option value="tcp">tcp</option><option value="ws">ws</option></select>
+          <select id="inbTransport"><option value="tcp">tcp</option><option value="ws">ws</option><option value="xhttp">xhttp</option></select>
           <select id="inbSecurity"><option value="reality">reality</option><option value="tls">tls</option><option value="none">none</option></select>
           <select id="inbCert" title="tls 用哪张证书"><option value="">证书：默认路径</option></select>
           <button class="pri" onclick="addInbound()">添加入站</button>
@@ -316,9 +318,10 @@ async function deployServer(id){
 }
 function protoChanged(){
   const p=$('#inbProto').value;
-  const sbProto=['hysteria2','anytls','wireguard'].includes(p);
+  const sbProto=['hysteria2','anytls','tuic','wireguard'].includes(p);
   $('#inbTransport').disabled=sbProto;$('#inbSecurity').disabled=sbProto;
   if(sbProto){$('#inbTransport').value='tcp';$('#inbSecurity').value=p==='wireguard'?'none':'tls'}
+  else if(p==='socks'){$('#inbSecurity').value='none'}
   else if(p==='vless'){$('#inbSecurity').value='reality'}
   else if(p==='vmess'){$('#inbSecurity').value='tls'}
   else if(p==='trojan'){$('#inbSecurity').value='tls'}
