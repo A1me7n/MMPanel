@@ -1,0 +1,362 @@
+import { api, esc, icon, modal } from './ui.js'
+import { profiles, portProtocol, proposedPort, conflict, suggestedCert } from './node-profiles.js'
+
+const address = server => server.node_domain || server.address || ''
+const localCert = '@local'
+const network = row => portProtocol(row.profile.protocol)
+const tls = row => row.profile.security === 'tls'
+const defaultName = (server, row) => `${server.name} · ${row.profile.title}-${row.port}`
+
+export function prepareBatch(ctx, serverIDs, profileIDs, previous = []) {
+  const selected = profiles.filter(p => profileIDs.includes(p.id))
+  return ctx.servers.filter(s => !s.monitor_only && serverIDs.includes(s.id)).map(server => {
+    const before = ctx.deployments.find(p => p.server_id === server.id)
+    const existing = ctx.inbounds.filter(n => n.server_id === server.id && n.enabled)
+    const reserved = [...existing]
+    const old = previous.find(g => g.server.id === server.id)
+    const rows = selected.map(profile => {
+      const row = old?.rows.find(r => r.profile.id === profile.id) || {
+        profile, port: proposedPort(profile, reserved, server.id),
+        cert: profile.security === 'tls' ? suggestedCert(ctx.certs, address(server)) : '', sni: '',
+      }
+      row.name ??= defaultName(server, row)
+      reserved.push({ id: profile.id, server_id: server.id, enabled: true, protocol: profile.protocol, port: Number(row.port) })
+      return row
+    })
+    return { server, before, existing, rows }
+  })
+}
+
+export function rowProblem(group, row, certs) {
+  const port = Number(row.port)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return '端口范围为 1–65535'
+  if (!row.name.trim()) return '请填写节点名称'
+  const proposed = group.rows.map(r => ({
+    id: r.profile.id, name: r.name.trim(), server_id: group.server.id,
+    protocol: r.profile.protocol, enabled: true, port: Number(r.port),
+  }))
+  const others = [...group.existing, ...proposed.filter(n => n.id !== row.profile.id)]
+  if (others.some(n => n.name === row.name.trim())) return '同一 VPS 已使用该名称'
+  if (conflict(others, group.server.id, row.profile.protocol, port)) return `${network(row)} ${port} 已被占用`
+  if (tls(row) && row.cert !== localCert) {
+    if (!row.cert) return '请选择证书或明确使用节点默认路径'
+    if (!certs.some(c => c.name === row.cert && c.not_after * 1000 > Date.now())) return '证书已失效，请重新选择'
+  }
+  return ''
+}
+
+function requestItem(row) {
+  const item = { name: row.name.trim(), profile: row.profile.id, port: Number(row.port) }
+  if (tls(row)) {
+    if (row.cert === localCert) item.default_cert = true
+    else item.cert_name = row.cert
+    if (row.sni.trim()) item.sni = row.sni.trim()
+  }
+  return item
+}
+
+export async function saveGroup(group, request = api) {
+  if (group.ids || group.saving) return
+  group.saving = true
+  group.saveError = ''
+  try {
+    const body = { version: group.before.draft_version, items: group.rows.map(requestItem) }
+    const result = await request(`/api/servers/${group.server.id}/batch-inbounds`, { method: 'POST', body })
+    if (!Array.isArray(result.ids) || result.ids.length !== body.items.length || !result.ids.every(id => id > 0)) {
+      throw Error('未获取完整保存回执，请刷新节点列表核对')
+    }
+    group.ids = result.ids
+  } catch (e) {
+    group.saveError = e.message
+  } finally {
+    group.saving = false
+  }
+}
+
+// Always discard old authorizations. A retry must run through review again.
+export function prepareReview(group, servers, plans) {
+  group.selected = false
+  group.review = null
+  if (!group.ids || group.done) return
+  const live = servers.find(s => s.id === group.server.id)
+  const plan = plans.find(p => p.server_id === group.server.id)
+  group.review = plan
+  if (plan?.status === 'synced' && group.attempt && plan.applied_version === group.attempt) {
+    group.done = group.attempt
+    group.deployError = ''
+    return
+  }
+  group.blocked = !live || !plan?.draft_version ? '未读取到服务器或草稿版本'
+    : live.monitor_only ? '当前为仅监控模式'
+    : !live.online ? '服务器离线，恢复连接后请重新复核'
+    : address(live) !== address(group.server) ? '节点地址已变化，请回节点列表复核'
+    : plan.blocked ? '配置有误，请在节点列表修正'
+    : plan.status === 'deploying' ? '该服务器正在部署，请稍后重新复核'
+    : !group.ids.every((id, i) => plan.changes?.some(c => c.id === id && c.kind === 'added' && c.name === group.rows[i].name.trim()))
+      ? '本批节点已变化或已被部署，请回节点列表核对' : ''
+  group.selected = !group.blocked && !group.excluded && !plan?.changes?.some(c => !group.ids.includes(c.id))
+}
+
+export async function deployGroup(group, request = api) {
+  if (group.done || !group.selected || group.blocked || !group.ids || !group.review?.draft_version) return
+  group.selected = false
+  group.attempt = group.review.draft_version
+  group.deployError = ''
+  group.review = null
+  try {
+    const result = await request(`/api/servers/${group.server.id}/deploy?version=${encodeURIComponent(group.attempt)}`, { method: 'POST' })
+    if (result.version !== group.attempt) throw Error('部署回执版本不符，请重新核对')
+    group.done = group.attempt
+  } catch (e) {
+    group.deployError = e.message
+  }
+}
+
+function changes(plan, ids = []) {
+  const labels = { added: '新增', changed: '修改', removed: '移除' }
+  return (plan?.changes || []).map(c => `<div class="nd-diff">
+    <span class="tag nd-chip ${ids.includes(c.id) ? 'added' : 'pending'}">${ids.includes(c.id) ? '本批' : '其他'} · ${labels[c.kind] || '变更'}</span>
+    <b>${esc(c.name)}</b><small>${esc((c.details || []).join(' · '))}</small></div>`).join('')
+}
+
+function serverTitle(server) {
+  return `<div><strong>${esc(server.name)}</strong><small>${esc(address(server) || '未填写地址')}</small></div>`
+}
+
+function choice(item, checked) {
+  return `<label><input type="checkbox" data-profile="${item.id}" ${checked ? 'checked' : ''}>
+    <span><strong>${item.title}</strong><small>${item.caption}</small></span></label>`
+}
+
+function lineEditor(row, certs, i) {
+  const certOptions = certs.map(c => `<option value="${esc(c.name)}" ${row.cert === c.name ? 'selected' : ''} ${c.not_after * 1000 > Date.now() ? '' : 'disabled'}>
+    ${esc(c.name)} · ${esc(c.domain)}${c.not_after * 1000 > Date.now() ? '' : '（已失效）'}</option>`).join('')
+  return `<div class="nb-line" data-line="${i}">
+    <div class="nb-type"><b>${row.profile.title}</b><small>${row.profile.caption}</small></div>
+    <label>节点名称<input name="name" maxlength="80" value="${esc(row.name)}"></label>
+    <label>${network(row)} 端口<input name="port" type="number" inputmode="numeric" min="1" max="65535" value="${esc(row.port)}"></label>
+    ${tls(row) ? `<label>证书<select name="cert"><option value="">选择证书</option>
+      <option value="${localCert}" ${row.cert === localCert ? 'selected' : ''}>使用节点默认路径</option>${certOptions}</select></label>
+      <label>SNI<input name="sni" value="${esc(row.sni)}" placeholder="默认使用节点地址"></label>` : ''}
+    <small class="warn" role="status"></small>
+  </div>`
+}
+
+function linePreview(row) {
+  const certificate = row.cert === localCert ? '节点默认路径' : row.cert
+  return `<div class="nd-diff"><b>${esc(row.name)}</b><span>${row.profile.caption}</span>
+    <code>${network(row)} ${esc(row.port)}</code>
+    ${tls(row) ? `<small>证书 · ${esc(certificate)} / SNI · ${esc(row.sni || '节点地址')}</small>` : ''}
+  </div>`
+}
+
+export function batchWizard(ctx, current) {
+  const targets = ctx.servers.filter(s => !s.monitor_only)
+  let serverIDs = current && !current.monitor_only ? [current.id] : []
+  let profileIDs = [profiles[0].id]
+  let groups = [], step = 0, busy = false, dirty = false, progress = '', readError = ''
+  const box = modal('批量创建节点', '<section class="nb-wizard stack"></section>')
+  const view = box.querySelector('.nb-wizard')
+  const close = box.querySelector('header button')
+  const active = () => box.open && view.isConnected
+  const get = selector => view.querySelector(selector)
+  const open = () => groups.filter(g => !g.ids)
+  const ready = () => groups.filter(g => g.review && !g.blocked && !g.done)
+  const selected = () => ready().filter(g => g.selected)
+  const locked = () => groups.some(g => g.ids)
+  const cancel = e => { if (busy) e.preventDefault() }
+  box.addEventListener('cancel', cancel)
+  box.addEventListener('close', () => {
+    box.removeEventListener('cancel', cancel)
+    if (dirty && view.isConnected && !box.open && location.hash.startsWith('#/inbounds')) ctx.refresh()
+  }, { once: true })
+
+  function choose() {
+    return `<div class="between"><h3>目标 VPS</h3><div class="row">
+      <button data-action="online">选中在线</button><button data-action="all">全选</button><button data-action="clear">清空</button>
+    </div></div>
+    <div class="nd-targets nb-targets">${targets.map(s => `<label>
+      <input type="checkbox" data-vps="${s.id}" ${serverIDs.includes(s.id) ? 'checked' : ''}>
+      ${serverTitle(s)}<small>${s.online ? '在线' : '离线'}${ctx.deployments.find(p => p.server_id === s.id)?.changes?.length ? ' · 有草稿' : ''}</small>
+      </label>`).join('')}</div>
+    <p class="muted">仅显示完整管理的 VPS。离线可保存草稿，恢复连接后再部署。</p>
+    <h3>为每台 VPS 添加以下线路</h3>
+    <div class="nd-targets nb-profiles">${profiles.map(p => choice(p, profileIDs.includes(p.id))).join('')}</div>
+    <div class="nb-guides muted"></div>
+    <div class="between nd-bottom"><b data-count></b><button class="pri" data-action="edit">配置线路${icon('next')}</button></div>`
+  }
+
+  function count() {
+    serverIDs = Array.from(view.querySelectorAll('[data-vps]:checked'), e => Number(e.dataset.vps))
+    profileIDs = Array.from(view.querySelectorAll('[data-profile]:checked'), e => e.dataset.profile)
+    get('[data-count]').textContent = `${serverIDs.length} 台 × ${profileIDs.length} 种 = ${serverIDs.length * profileIDs.length} 条线路`
+    get('[data-action="edit"]').disabled = !serverIDs.length || !profileIDs.length
+    get('.nb-guides').innerHTML = profiles.filter(p => profileIDs.includes(p.id)).map(p => `<p><b>${p.title}</b> · ${p.detail}</p>`).join('')
+  }
+
+  function drafts() {
+    const preview = step === 2
+    return `<p class="nd-notice">${locked() ? '已保存的 VPS 不会重复写入。' : ''}${preview
+      ? '只在主控保存草稿。已有变更会保留，部署时将一起下发。未限制为已部署节点的订阅可能提前包含草稿。'
+      : '建议端口会避开本批及已启用的节点。请核对主机占用、防火墙和安全组。选择默认路径时，请确认节点已放置有效证书和私钥。'}</p>
+      ${open().map((g, i) => `<article class="nb-vps" data-group="${i}">
+        <div class="between">${serverTitle(g.server)}<small>${g.server.online ? '在线' : '离线'} · 现有 ${g.existing.length} 条启用线路</small></div>
+        ${g.before?.changes?.length ? `<div class="nb-prior"><b>已有 ${g.before.changes.length} 项未部署变更</b>${preview ? changes(g.before) : ''}</div>` : ''}
+        ${g.before?.warning ? `<p class="nd-notice">${esc(g.before.warning)}</p>` : ''}
+        ${g.rows.map((row, j) => preview ? linePreview(row) : lineEditor(row, ctx.certs, j)).join('')}
+        <p class="warn" data-problem></p>
+      </article>`).join('')}
+      <div class="between nd-bottom">
+        <button data-action="back">${step === 1 && locked() ? '返回结果' : '上一步'}</button>
+        <button class="pri" data-action="${preview ? 'save' : 'preview'}">${preview ? `保存 ${open().reduce((n, g) => n + g.rows.length, 0)} 条草稿` : '预览草稿'}</button>
+      </div>`
+  }
+
+  function validate() {
+    let valid = true
+    open().forEach((g, i) => {
+      const card = get(`[data-group="${i}"]`)
+      const issue = !address(g.server) ? '请先为该 VPS 填写节点地址，或返回取消选择'
+        : !g.before?.draft_version || g.before.status === 'deploying' ? '草稿版本不可用，请刷新后重试' : ''
+      card.querySelector('[data-problem]').textContent = issue
+      if (issue) valid = false
+      g.rows.forEach((row, j) => {
+        const message = rowProblem(g, row, ctx.certs)
+        if (message) valid = false
+        const line = card.querySelector(`[data-line="${j}"] .warn`)
+        if (line) line.textContent = message || (row.profile.id === 'ws' && ![443,2053,2083,2087,2096,8443].includes(Number(row.port))
+          ? '该端口不在普通 Cloudflare 代理的 HTTPS 端口列表中' : '')
+        else if (message) card.querySelector('[data-problem]').textContent = message
+      })
+    })
+    get('.nd-bottom .pri').disabled = !valid
+    return valid
+  }
+
+  function card(g, i) {
+    const plan = g.review
+    const state = g.done ? '部署成功' : g.saving ? '保存中' : g.saveError ? '保存未确认'
+      : !g.ids ? '等待保存' : g.deployError ? '部署未确认' : g.blocked ? '暂不可部署' : '草稿已保存'
+    const message = g.saveError || g.deployError
+    return `<article class="nb-vps">
+      <div class="between">${serverTitle(g.server)}<span class="tag nd-chip ${g.done ? 'synced' : message ? 'failed' : 'pending'}">${state}</span></div>
+      ${message ? `<p class="nd-notice nd-error">${esc(message)}</p>` : ''}
+      ${g.done ? `<code>已部署 · ${esc(g.done)}</code>` : `
+        ${g.blocked ? `<p class="nd-notice">${esc(g.blocked)}</p>` : ''}
+        ${plan ? `<small>上次部署 ${esc(plan.applied_version || '暂无记录')} → 当前草稿 ${esc(plan.draft_version)} · 启用 ${plan.enabled_count} 条</small>
+          ${plan.warning ? `<p class="nd-notice">${esc(plan.warning)}</p>` : ''}
+          ${!plan.applied_version ? '<p class="nd-notice">首次部署，现有远端配置可能被覆盖。</p>' : ''}
+          ${plan.changes?.some(c => !g.ids.includes(c.id)) ? '<p class="nb-prior">还有本批以外的变更，请逐项核对后手动勾选。</p>' : ''}
+          ${changes(plan, g.ids)}
+          ${!g.blocked && !busy ? `<label class="nd-confirm"><input type="checkbox" data-deploy="${i}" ${g.selected ? 'checked' : ''}>部署这台 VPS 的完整草稿</label>` : ''}`
+          : g.rows.map(linePreview).join('')}`}
+    </article>`
+  }
+
+  function review() {
+    const done = groups.filter(g => g.done).length
+    return `<div class="between"><b role="status">${busy ? esc(progress) : `已保存 ${groups.length - open().length}/${groups.length} 台 · 已部署 ${done} 台`}</b>
+      ${!busy && groups.some(g => g.ids && !g.done) ? '<button data-action="review">重新复核</button>' : ''}</div>
+      ${readError ? `<p class="nd-notice nd-error">${esc(readError)}</p>` : ''}
+      ${groups.map(card).join('')}
+      ${!busy ? `${open().length ? `<div class="row"><button data-action="fix">修改未保存项</button><button data-action="retry">重试保存 ${open().length} 台</button></div>` : ''}
+      ${ready().length ? `<label class="nd-confirm"><input type="checkbox" data-confirm>我已核对所选 VPS 的完整变更，允许覆盖现有配置并重启相关服务。部署不会开放防火墙端口。</label>` : ''}
+      <div class="between nd-bottom"><button data-action="close">${done === groups.length ? '完成' : '关闭并保留草稿'}</button>
+        ${ready().length ? '<button class="pri" disabled data-action="deploy"></button>' : ''}
+      </div>` : '<p class="muted">正在逐台处理，请勿关闭页面。</p>'}`
+  }
+
+  function confirm() {
+    const deploy = get('[data-action="deploy"]')
+    if (!deploy) return
+    const retry = selected().length > 0 && selected().every(g => g.deployError)
+    deploy.textContent = `${retry ? '重试部署' : '确认部署'} ${selected().length} 台`
+    deploy.disabled = !selected().length || !get('[data-confirm]').checked
+  }
+
+  function render(scroll = true) {
+    if (!active()) return
+    close.disabled = busy
+    view.innerHTML = `<div class="nd-steps">${['选择范围', '配置线路', '预览草稿', '复核部署'].map((title, i) =>
+      `<span class="${i === step ? 'current' : i < step ? 'passed' : ''}"><b>${i + 1}</b>${title}</span>`).join('')}</div>
+      ${step === 0 ? choose() : step === 3 ? review() : drafts()}`
+    if (!step) count()
+    else if (step < 3) validate()
+    else confirm()
+    if (scroll) box.scrollTop = 0
+  }
+
+  async function run(action) {
+    if (busy || !active()) return
+    const queue = action === 'deploy' ? selected() : action === 'review' ? [] : open()
+    busy = true
+    readError = ''
+    step = 3
+    try {
+      for (const [i, g] of queue.entries()) {
+        if (!active()) return
+        dirty = true
+        progress = `${action === 'deploy' ? '部署' : '保存'} ${i + 1}/${queue.length} · ${g.server.name}`
+        const work = action === 'deploy' ? deployGroup(g) : saveGroup(g)
+        render(i === 0)
+        await work
+      }
+      if (!active() || !groups.some(g => g.ids && !g.done)) return
+      for (const g of groups) { g.selected = false; g.review = null }
+      progress = '正在读取最新草稿及服务器状态…'
+      render(false)
+      const [live, plans] = await Promise.all([api('/api/monitor'), api('/api/deployments')])
+      for (const g of groups) prepareReview(g, live.data || [], plans.data || [])
+    } catch (e) {
+      readError = e.message
+    } finally {
+      busy = false
+      render()
+    }
+  }
+
+  view.oninput = event => {
+    const el = event.target
+    if (!step) count()
+    else if (step === 1) {
+      const group = open()[Number(el.closest('[data-group]').dataset.group)]
+      const line = el.closest('[data-line]')
+      const row = group.rows[Number(line.dataset.line)]
+      const rename = el.name === 'port' && row.name === defaultName(group.server, row)
+      row[el.name] = el.value
+      if (rename) {
+        row.name = defaultName(group.server, row)
+        line.querySelector('[name=name]').value = row.name
+      }
+      validate()
+    } else if (step === 3) {
+      if (el.hasAttribute('data-deploy')) {
+        const group = groups[Number(el.dataset.deploy)]
+        group.selected = el.checked
+        group.excluded = !el.checked
+        get('[data-confirm]').checked = false
+      }
+      confirm()
+    }
+  }
+  view.onclick = event => {
+    const button = event.target.closest('button[data-action]')
+    if (busy || !button || button.disabled) return
+    const action = button.dataset.action
+    if (['online','all','clear'].includes(action)) {
+      serverIDs = targets.filter(s => action === 'all' || action === 'online' && s.online).map(s => s.id)
+    } else if (action === 'edit') {
+      groups = prepareBatch(ctx, serverIDs, profileIDs, groups)
+      step = 1
+    } else if (action === 'back') step = step === 1 && locked() ? 3 : step - 1
+    else if (action === 'preview') { if (validate()) step = 2 }
+    else if (action === 'save') { if (validate()) return run('save') }
+    else if (action === 'fix') step = 1
+    else if (action === 'close') return box.close()
+    else if (action === 'deploy') {
+      if (get('[data-confirm]')?.checked && selected().length) return run('deploy')
+    } else if (action === 'review' || action === 'retry') return run(action)
+    render()
+  }
+  render()
+}

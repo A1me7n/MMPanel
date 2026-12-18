@@ -1,4 +1,6 @@
-# MMPanel · 0.13.0
+# MMPanel · 0.14.0
+
+**0.14.0 新增** [节点一键体检、多台 VPS 批量部署、数据库恢复预检与回退](docs/operations.md)。
 
 MMPanel 是自托管的个人 VPS、节点和订阅管理面板。主控集中展示机器状态、历史曲线、部署变更和到期日。每台 Linux VPS 可以只上报系统指标，也可以交给主控管理节点和证书。
 
@@ -60,7 +62,7 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 
 1. 点击「添加并获取安装命令」，或在已有服务器旁点击「安装」。选择一种模式，检查主控地址和脚本后，在对应节点上执行生成的命令。
 2. 自动安装要求节点为 Linux，具备 Bash、curl、sudo 和 systemd。脚本从 `/bin/mmpanel` 获取主控正在使用的程序，主控与节点需要相同的操作系统和 CPU 架构。跨架构部署时请从相同版本源码为节点单独构建。
-3. 回到面板确认服务器在线、接入模式正确，本版 Agent 版本为 `0.13.0`。Agent 首次采样建立计数基线，通常约 5 秒后显示首批指标。
+3. 回到面板确认服务器在线、接入模式正确，本版 Agent 版本为 `0.14.0`。Agent 首次采样建立计数基线，通常约 5 秒后显示首批指标。
 
 **安装命令包含专属令牌。** 每台 VPS 单独登记，同一令牌只运行一个 Agent。轮换令牌会断开原连接，需更新节点凭据并重启服务。切换模式时先停用原 Agent 服务，避免两个进程反复抢占连接。
 
@@ -71,7 +73,7 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 总览可切换卡片和列表，按名称、IP、备注搜索，按分组、在线状态或近期到期筛选。点击服务器名称查看详情。暂停页面刷新不会停止 Agent 采样。
 
 - **主机详情**展示 CPU、内存、Swap、系统负载、运行时间、操作系统、内核和架构。磁盘容量只统计根文件系统。
-- **网络**展示网卡累计收发字节、实时上下行速率和 TCP / UDP 在用套接字数。采样过滤回环和常见重复计数的虚拟接口。主控约每 15 秒通过 WebSocket Ping/Pong 测量到 Agent 的往返延迟，在历史曲线中显示有效样本的中位数和 P95。详情中的「测延迟」则从主控向入站端口发起 TCP 连接。
+- **网络**展示网卡累计收发字节、实时上下行速率和 TCP / UDP 在用套接字数。采样过滤回环和常见重复计数的虚拟接口。主控约每 15 秒通过 WebSocket Ping/Pong 测量到 Agent 的往返延迟，在历史曲线中显示有效样本的中位数和 P95。详情中的「一键体检」会按成功部署记录检查监听、防火墙、解析、证书和客户端实际连接。
 - **历史曲线**可选最近 15 分钟、1 小时、24 小时或 7 天，较长区间会抽样显示。Agent 每 5 秒采样，主控按接收时间记录。每条连接在内存中保留最近 180 个点，约 15 分钟，重连后重新积累。每台服务器每分钟最多保存一个样本到 SQLite，保留 7 天。
 - **资源告警**通过 Telegram 或 Webhook 发送。在「系统设置」为 CPU、内存、磁盘设置整数百分比阈值，范围为 1–100，填 0 停用。主控每分钟检查一次，连续 3 次达到阈值时发送告警，连续 3 次低于阈值时发送恢复通知。
 
@@ -116,7 +118,7 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 3. **逐台升级 Agent** 时先选一台旧节点，保留原服务器记录和令牌。默认安装的机器可从「服务器管理 → 安装」重新获取原模式的命令并在节点上执行。已有完整 Agent 的机器请选择「完整管理」，无需再安装仅监控服务。确认新版本已连接并能显示指标后再升级其余节点。
 4. **回滚**时停止对应服务，换回备份的二进制和服务配置。若需回退数据库，将升级前快照另存为干净数据目录下的 `mmpanel.db`，用旧版本指向该目录启动。核对数据和节点后再恢复访问，保留升级后的目录以便排查。
 
-如需保留自定义服务单元，可只替换程序。以下示例使用 0.13.0 完整 Agent 的默认路径。先将与节点架构匹配、已核对来源和版本的新程序放在节点当前目录的 `./mmpanel`。旧版可能仍与主控共用同一个文件，请先用 `systemctl cat mmpanel-agent` 检查 `ExecStart`，避免误替换主控。
+如需保留自定义服务单元，可只替换程序。以下示例使用 0.14.0 完整 Agent 的默认路径。先将与节点架构匹配、已核对来源和版本的新程序放在节点当前目录的 `./mmpanel`。旧版可能仍与主控共用同一个文件，请先用 `systemctl cat mmpanel-agent` 检查 `ExecStart`，避免误替换主控。
 
 ```bash
 sudo install -m 0755 ./mmpanel /usr/local/bin/mmpanel-agent.new &&
@@ -128,7 +130,7 @@ sudo journalctl -u mmpanel-agent -n 30 --no-pager
 
 仅监控节点检查日志时使用 `mmpanel-monitor`。删除服务器记录会删除关联的入站和监控历史，节点上的服务需单独停用。
 
-**恢复建议** 请先停服，在隔离目录中验证备份并检查数据库完整性，再切换数据目录。旧版在线恢复接口有截断及 SQLite WAL 一致性风险，暂不建议用它恢复唯一实例。详见[待处理的风险](docs/readiness.md)。
+**恢复**　在系统设置上传备份并预检，核对记录数量和摘要后，验证当前管理员身份，确认下次启动时应用。重启前可撤销。主控会先保存原库快照，再在事务中恢复，成功后需使用备份中的账号重新登录。详见[备份与恢复](docs/operations.md#备份与恢复)。
 
 ## 常用接口
 
@@ -161,7 +163,11 @@ sudo journalctl -u mmpanel-agent -n 30 --no-pager
 | GET | `/api/traffic/daily?days=30` | 流量日账和排行 |
 | GET / POST | `/api/certs`、`/api/settings` | 读取证书列表或上传 PEM、读取或保存设置 |
 | POST | `/api/certs/acme`、`/api/certs/acme-http` | DNS-01、HTTP-01 签发证书 |
-| GET / POST | `/api/backup/download`、`/api/backup/restore` | 分别用于下载快照和上传恢复 |
+| POST | `/api/servers/{id}/diagnose` | 只读体检，选填 `?inbound_id=数字` 限定单一节点 |
+| POST | `/api/servers/{id}/batch-inbounds` | 带 `version` 和 `items` 原子创建单台机器的推荐草稿。部署另行确认 |
+| GET | `/api/backup/download` | 下载已校验的快照，剔除会话及恢复计划 |
+| GET / POST / DELETE | `/api/backup/restore` | 查看计划、上传文件预检、按计划 ID 取消 |
+| POST | `/api/backup/restore/confirm` | 提交 `id`、`password` 及可选的 `code`，确认在下次启动时导入 |
 | GET | `/agent/ws` | Agent WebSocket，使用节点专属 Bearer 令牌 |
 | POST | `/mcp` | JSON-RPC 2.0，使用独立的 MCP Bearer 令牌，`tools/list` 可查可用工具 |
 

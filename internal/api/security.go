@@ -8,70 +8,15 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"mmpanel/internal/store"
 )
-
-// ---------- 备份 / 恢复 ----------
-
-func (a *API) hBackup(w http.ResponseWriter, r *http.Request) {
-	tmp := filepath.Join(os.TempDir(), fmt.Sprintf("mmpanel-backup-%d.db", time.Now().UnixNano()))
-	defer os.Remove(tmp)
-	if _, err := a.st.DB().Exec("VACUUM INTO ?", tmp); err != nil {
-		writeErr(w, 500, "备份失败: "+err.Error())
-		return
-	}
-	f, err := os.Open(tmp)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	defer f.Close()
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"mmpanel-%s.db\"", time.Now().Format("20060102-150405")))
-	_, _ = io.Copy(w, f)
-}
-
-func (a *API) hRestore(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 200<<20))
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if len(body) < 100 || string(body[:15]) != "SQLite format 3" {
-		writeErr(w, 400, "不是 SQLite 数据库文件")
-		return
-	}
-	dbPath := a.dbPath
-	if dbPath == "" {
-		writeErr(w, 500, "不知道数据库路径")
-		return
-	}
-	tmp := dbPath + ".restore"
-	if err := os.WriteFile(tmp, body, 0o600); err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	_ = os.Rename(dbPath, dbPath+".bak-"+time.Now().Format("20060102-150405"))
-	if err := os.Rename(tmp, dbPath); err != nil {
-		writeErr(w, 500, "替换数据库失败: "+err.Error())
-		return
-	}
-	writeJSON(w, map[string]any{"ok": true, "message": "已替换数据库，进程即将重启"})
-	go func() {
-		time.Sleep(800 * time.Millisecond)
-		os.Exit(0)
-	}()
-}
 
 // ---------- Webhook 通知 ----------
 

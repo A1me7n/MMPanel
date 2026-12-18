@@ -1,3 +1,4 @@
+import { recoveryCard, mountRecovery } from './recovery.js'
 import { listenerView, confirmTLS, tlsSaved } from './bindings.js'
 
 // A fresh container keeps late responses from painting over a different view.
@@ -122,17 +123,7 @@ async function settings(root, ctx) {
         <p class="mono ops-long">overview / list_servers / list_inbounds / create_inbound / deploy_server / deploy_inbound / poll_traffic / list_certs / create_subscription</p>
       </details>
     </div>
-    <div class="card stack">
-      <h3>备份与恢复</h3>
-      <p class="muted">备份包含账户信息和服务密钥，请保存在安全位置。恢复会覆盖现有数据并停止主控，未配置自动重启时需要手动启动。</p>
-      <div><a href="/api/backup/download" download>下载数据库备份</a></div>
-      <details><summary>从备份恢复</summary>
-        <form class="row" data-restore>
-          <input type="file" name="backup" aria-label="数据库备份" accept=".db" required>
-          <button type="submit" class="del">上传并恢复</button>
-        </form>
-      </details>
-    </div>`
+    ${recoveryCard()}`
   setupTOTP(root.querySelector('[data-totp]'), data.totp_enabled, ctx)
   for (const form of root.querySelectorAll('form[data-settings]')) {
     for (const field of form.querySelectorAll('[name]')) field.value = data[field.name] ?? ''
@@ -163,13 +154,7 @@ async function settings(root, ctx) {
     toast('测试请求已提交，请在 Telegram 中确认')
   }
   root.querySelector('[data-copy]').onclick = () => copyText(data.mcp_token)
-  onSubmit(root.querySelector('[data-restore]'), async ({ backup }) => {
-    if (backup.size > 200 * 1024 * 1024) return toast('备份不能超过 200 MiB')
-    if (!confirm(`确定用「${backup.name}」覆盖当前数据库并停止主控？请先下载备份。`)) return
-    await api('/api/backup/restore', post(backup))
-    toast('已替换数据库，等待主控重新启动')
-    setTimeout(() => location.reload(), 3500)
-  }, '恢复中…')
+  mountRecovery(root.querySelector('[data-recovery]'),data.totp_enabled)
 }
 
 const example = `mixed-port: 7890

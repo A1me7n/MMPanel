@@ -51,9 +51,19 @@ func runMaster(args []string) {
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		log.Fatalf("创建数据目录失败: %v", err)
 	}
-	st, err := store.Open(filepath.Join(*dataDir, "mmpanel.db"))
+	dbPath := filepath.Join(*dataDir, "mmpanel.db")
+	lock, err := store.LockMaster(dbPath)
+	if err != nil {
+		log.Fatalf("无法独占主控数据目录，请检查是否已有实例运行: %v", err)
+	}
+	defer lock.Close()
+	st, err := store.Open(dbPath)
 	if err != nil {
 		log.Fatalf("打开数据库失败: %v", err)
+	}
+	defer st.DB().Close()
+	if err := st.ApplyPendingRestore(dbPath); err != nil {
+		log.Printf("恢复失败，继续使用原数据库: %v", err)
 	}
 	pw, err := st.EnsureAdmin(*adminUser)
 	if err != nil {
@@ -62,7 +72,7 @@ func runMaster(args []string) {
 	if pw != "" {
 		fmt.Printf("\n=== MMPanel 首次启动 ===\n用户名: %s\n密码:   %s\n（请登录后尽快修改）\n\n", *adminUser, pw)
 	}
-	a := api.New(st, filepath.Join(*dataDir, "mmpanel.db"))
+	a := api.New(st, dbPath)
 	addr := net.JoinHostPort(*bind, fmt.Sprint(*port))
 	if err := a.ServePanel(addr, strings.TrimSpace(*edge)); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
@@ -337,7 +347,7 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 		_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		return c.WriteJSON(msg)
 	}
-	if err := send(map[string]any{"type": "hello", "version": agentVersion, "monitor_only": watch}); err != nil {
+	if err := send(map[string]any{"type": "hello", "version": agentVersion, "monitor_only": watch, "diagnostics": !watch}); err != nil {
 		return err
 	}
 	done := make(chan struct{})
@@ -376,15 +386,16 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 
 	for {
 		var m struct {
-			Type      string            `json:"type"`
-			ID        string            `json:"id"`
-			Domain    string            `json:"domain"`
-			Email     string            `json:"email"`
-			Config    json.RawMessage   `json:"config"`
-			SingBox   json.RawMessage   `json:"singbox"`
-			WireGuard map[string]string `json:"wireguard"`
-			Ext       []agentExt        `json:"ext"`
-			Files     []agentFile       `json:"files"`
+			Type      string               `json:"type"`
+			ID        string               `json:"id"`
+			Domain    string               `json:"domain"`
+			Email     string               `json:"email"`
+			Config    json.RawMessage      `json:"config"`
+			SingBox   json.RawMessage      `json:"singbox"`
+			WireGuard map[string]string    `json:"wireguard"`
+			Ext       []agentExt           `json:"ext"`
+			Files     []agentFile          `json:"files"`
+			Ports     []api.DiagnosticPort `json:"ports"`
 		}
 		if err := c.ReadJSON(&m); err != nil {
 			return err
@@ -396,6 +407,12 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 			continue
 		}
 		switch m.Type {
+		case "diagnostics":
+			if len(m.Ports) == 0 || len(m.Ports) > 64 {
+				_ = send(map[string]any{"type": "diagnostics", "id": m.ID, "ok": false})
+				continue
+			}
+			_ = send(map[string]any{"type": "diagnostics", "id": m.ID, "ok": true, "checks": diagnoseListeners(m.Ports)})
 		case "apply":
 			msg, err := applyConfig(cfgPath, svc, sbCfgPath, sbSvc, m.Files, m.Config, m.SingBox, m.WireGuard, m.Ext)
 			_ = send(map[string]any{"type": "result", "id": m.ID, "ok": err == nil, "msg": msg})

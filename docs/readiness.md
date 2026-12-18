@@ -1,6 +1,6 @@
-# MMPanel 0.13.0 自用评估
+# MMPanel 0.14.0 自用评估
 
-**结论**　单人管理几台 VPS 的主要流程已经可用。可以从接入、观察、选方案、复核部署，一直走到按设备分发和更新订阅。首次使用建议保留独立的 SSH 通道和离线备份，先用一台可回退的机器。最大的缺口是恢复演练、客户端侧连通性诊断，以及独立服务部署失败后的处理。套餐、计费与授权不属于自用验收范围。
+**结论**　单人管理几台 VPS 的主要流程已经可用。可以从接入、观察、选方案、复核部署，一直走到按设备分发和更新订阅。首次使用建议保留独立的 SSH 通道和离线备份，先用一台可回退的机器。已支持恢复演练、节点协议体检及跨机批量部署，仍需关注实际设备线路和独立服务部署失败后的处理。套餐、计费与授权不属于自用验收范围。
 
 ## 哪些功能可以依赖
 
@@ -9,6 +9,9 @@
 | VPS 管理和监控 | [只监控握手](../internal/api/agent_ws_test.go)、[延迟采样](../internal/api/monitor_rtt_test.go)、[历史存储](../internal/store/monitor_test.go)及[告警阈值](../internal/api/alerts_test.go)有测试 | 指标采集面向 Linux，磁盘只看根分区。断网期间没有 Agent 历史回填。尚未做大规模或长时间压力测试 |
 | 节点向导 | [五种推荐与冲突检查](../tests/node-profiles.test.mjs)、[服务端参数和端口](../internal/api/node_profiles_test.go)。桌面和窄屏浏览器完成添加、保存、失败重试 | 面板只知道登记的节点。主机进程、云安全组、NAT、公共网络质量需要另验 |
 | 节点部署 | [版本和成功回执](../internal/api/deployment_test.go)、[核心配置回退](../cmd/mmpanel/apply_test.go)。[隔离实验](../tests/node-lab.sh)通过 13 组实际连接，含全部推荐方案 | 回环环境使用临时进程管理器。WireGuard 只验证客户端配置。Snell、ShadowTLS 未做端到端验证 |
+| 批量部署 | [单机事务与版本冲突](../internal/api/batch_test.go)、[向导和部分失败](../tests/node-batch.test.mjs)有测试。浏览器模拟两台保存四个草稿，失败后单台重试。Linux 隔离实测一批三条线路同时使用 Xray 和 sing-box，三条 HTTPS 回测通过 | 跨 VPS 按台执行。已成功机器保留各自结果 |
+| 主动体检 | [五种推荐方案](../tests/node-lab.sh)经实际内核请求隔离的 HTTPS 主控，[监听和规则识别](../cmd/mmpanel/diagnostics_test.go)有测试 | 云安全组不可直接读取，动态规则、旧版 Agent 与缺失内核会显示未确认。主控回测无法代表用户设备到 VPS 的路由 |
+| 备份恢复 | [重启演练](../tests/restore-lab.py)、[数据校验及回滚](../internal/store/restore_test.go)和[接口鉴权](../internal/api/backup_test.go)有测试 | 需主动重启，原库备份自行保管。业务数据恢复后需核对远端服务和证书 |
 | 订阅 | [按最近成功部署发布、预览与格式](../internal/api/subscriptions_test.go)、[过期及轮换](../internal/api/sub_links_test.go)、[失败限流和可信来源](../internal/api/sub_access_test.go)。浏览器验证了选择时间、单条复制、二维码 | 预览成功无法保证所有客户端版本都能导入。高级用户 UUID 链接沿用原逻辑。多个链接可指向相同节点凭据 |
 | 域名与证书 | [订阅专用域名](../internal/api/domains_test.go)、[证书引用与续期](../internal/api/certs_test.go)、[Cloudflare API 模拟](../internal/api/cf_test.go)、[回源访问控制](../internal/api/listener_test.go) | 需要实际区域权限和正确的回源规则。尚未观察完整的公网证书到期、续签及多机更新周期 |
 | 流量和通知 | 有[计数](../cmd/mmpanel/traffic_test.go)及[持久化测试](../internal/store/traffic_test.go)。支持 Webhook、Telegram | 网卡流量、入站流量和用户流量口径各异。离线、计数重置和多用户分摊会影响统计。外部通知送达需用实际渠道核对 |
@@ -17,8 +20,8 @@
 
 ## 优先补齐的三件事
 
-1. **先验证备份能恢复。** [在线恢复](../internal/api/security.go)只读取前 200 MiB，缺少完整性和业务表检查，数据库仍打开时就替换文件，且未检查原库重命名结果。建议先下载快照，在没有外网和 Agent 的环境用独立目录恢复，执行 SQLite `PRAGMA integrity_check`，核对登录、服务器、证书、节点和订阅数量后再安排停服切换。只保留一份数据时避免使用在线覆盖恢复。
-2. **区分在线、已部署和客户端可用。** 当前[测延迟](../internal/api/security.go)只测服务器地址的 TCP 握手，可能和节点域名指向不同，也不能判断 UDP、证书、REALITY 或代理流量。优先加入实际发布地址、协议类型与客户端回测结果。验收时应能分别识别未监听、防火墙阻断、域名指错和 TLS 失败。
+1. **定期演练恢复。** 用有代表性的历史数据离线验证还原结果，定期演练可用磁盘不足、突然断电、旧版数据库迁移和外部备份恢复。
+2. **补充实际设备和多出口验证。** [节点体检](operations.md#节点一键体检)已覆盖从主控出发的协议链路。对于多条 A/AAAA 记录、CDN、NAT 和不同运营商，还需在目标设备从实际网络复测。
 3. **降低远端升级风险。** 完整 Agent [安装脚本](../internal/api/util.go)依赖第三方在线安装，部分组件失败后 Agent 仍能在线。主控分发的是本机架构的二进制。建议先做架构和组件预检、版本与摘要校验，再补充 WireGuard、Snell 等组件的撤销和失败回退。独立组件下载允许 120 秒，主控部署等待 60 秒，超时后应核对远端结果再重试。
 
 ## 复测
@@ -28,7 +31,8 @@
 ```bash
 go test -count=1 ./...
 go vet ./...
-node --test tests/node-profiles.test.mjs
+node --test tests/node-profiles.test.mjs tests/node-batch.test.mjs
+python3 tests/restore-lab.py ./bin/mmpanel
 python3 -B scripts/test_package_install.py -v
 bash tests/install-smoke.sh
 ```

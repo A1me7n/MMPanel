@@ -1,3 +1,4 @@
+@import './node-batch.css';
 .nd-library {container-type:inline-size;gap:21px}
 .nd-library :disabled,.nd-review :disabled,.nd-wizard :disabled {cursor:not-allowed}
 .nd-tabs,.nd-group-actions,.nd-actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -19,7 +20,7 @@
 .nd-group-actions .icon {width:15px;height:15px}
 .nd-group ul {padding:0;margin:0;list-style:none}
 .nd-columns,.nd-node {
-  display:grid;grid-template-columns:minmax(125px,1.35fr) minmax(140px,1.1fr) minmax(50px,.45fr) minmax(95px,.78fr) 86px 110px;
+  display:grid;grid-template-columns:minmax(125px,1.35fr) minmax(140px,1.1fr) minmax(50px,.45fr) minmax(95px,.78fr) 86px 150px;
   align-items:center;gap:14px;padding:13px 21px;font-size:13px;
 }
 .nd-columns {background:var(--soft);color:var(--muted);padding-block:9px;font-size:12px}
@@ -125,7 +126,8 @@ dialog:has(.nd-presets) {width:min(800px,95vw)}
   .nd-tabs {gap:3px;flex-wrap:nowrap;max-width:100%;overflow:auto;scrollbar-width:none}
   .nd-tabs button {padding:7px 9px;font-size:12px;gap:5px;white-space:nowrap}
   .nd-tabs b {font-size:11px}
-  .nd-top>.pri {width:100%}
+  .nd-create {width:100%}
+  .nd-create button {flex:1}
   .nd-filters {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
   .nd-filters .search {grid-column:1/-1}
   .nd-group header,.nd-node {padding:15px}
@@ -140,6 +142,11 @@ dialog:has(.nd-presets) {width:min(800px,95vw)}
   .nd-protocol small {display:inline;margin-left:6px}
   .nd-port {font-size:12px}
   .nd-actions button {padding:7px 9px}
+}
+@container (max-width:410px) {
+  .nd-node {grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"name port" "proto proto" "traffic state" "actions actions"}
+  .nd-actions button {flex:1}
+  .nd-state {justify-self:end}
 }
 @media(max-width:570px) {
   dialog:has(.nd-wizard,.nd-review) {padding:17px}

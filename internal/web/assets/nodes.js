@@ -1,6 +1,7 @@
 import { api, esc, icon, modal, toast } from './ui.js'
 import { size } from './charts.js'
 import { profiles, portProtocol, conflict, proposedPort, suggestedCert } from './node-profiles.js'
+import { batchWizard } from './node-batch.js'
 
 const protocols = new Map([
   ['vless', 'VLESS'], ['vmess', 'VMess'], ['trojan', 'Trojan'], ['shadowsocks', 'Shadowsocks'],
@@ -42,7 +43,7 @@ function historyList(deployment) {
   </details>`
 }
 
-function nodeRow(item, server, change) {
+function nodeRow(item, server, change, applied) {
   const { name, enabled, protocol, port, transport, security, up, down } = item
   const badge = changes.has(change) ? chip(changes.get(change), change) : ''
   return `<li class="nd-node" data-node="${item.id}">
@@ -61,6 +62,7 @@ function nodeRow(item, server, change) {
         ${server.monitor_only && !enabled ? 'disabled' : ''}><i></i>${enabled ? '启用' : '停用'}</button>
     </div>
     <div class="nd-actions">
+      ${!server.monitor_only && enabled && applied && !change ? `<button data-check-node="${item.id}" data-server-id="${server.id}">体检</button>` : ''}
       ${server.monitor_only ? '' : '<button data-op="edit">编辑</button>'}
       <button class="del" data-op="remove">删除</button>
     </div>
@@ -89,6 +91,7 @@ function groupCard(server, all, visible, deployment) {
         </div>
       </div>
       <div class="nd-group-actions">
+        ${!readOnly ? `<button data-check-vps="${id}">${icon('monitor')}一键体检</button>` : ''}
         ${!readOnly ? `<button data-op="add">${icon('plus')}添加节点</button>` : ''}
         ${showReview ? `<button data-op="review" class="${online && ['pending','failed'].includes(status) ? 'pri' : ''}">${reviewLabel}${icon('next')}</button>` : ''}
       </div>
@@ -98,7 +101,7 @@ function groupCard(server, all, visible, deployment) {
     ${revoked.length ? `<p class="nd-notice">待从远端撤销 · ${revoked.map(c => esc(c.name)).join('、')}${!online ? '。请在恢复连接后完成部署。' : ''}</p>` : ''}
     ${visible.length ? `
       <div class="nd-columns"><span>节点名称</span><span>协议 / 传输</span><span>端口</span><span>累计流量</span><span>草稿状态</span><span>操作</span></div>
-      <ul>${visible.map(n => nodeRow(n, server, kinds.get(n.id))).join('')}</ul>`
+      <ul>${visible.map(n => nodeRow(n, server, kinds.get(n.id), deployment.applied_version)).join('')}</ul>`
       : `<p class="nd-none muted">${readOnly ? '当前 Agent 仅提供监控。管理节点需接入完整管理 Agent。' : '此服务器还没有节点。'}</p>`}
     <footer class="between">
       <span>${all.length} 个节点${selected} · 累计 ${size(total)}</span>
@@ -137,7 +140,10 @@ export function renderNodes(host, ctx) {
       <div class="nd-tabs" role="group" aria-label="节点筛选">
         ${filters.map(([key, label, n]) => `<button data-tab="${key}" aria-pressed="${!key}">${label} <b>${n}</b></button>`).join('')}
       </div>
-      ${manageable.length ? `<button class="pri" data-op="add">${icon('plus')}添加节点</button>` : '<a href="#/servers">接入完整管理 Agent</a>'}
+      ${manageable.length ? `<div class="row nd-create">
+        <button data-op="batch">${icon('grid')}批量创建</button>
+        <button class="pri" data-op="add">${icon('plus')}添加节点</button>
+      </div>` : '<a href="#/servers">接入完整管理 Agent</a>'}
     </div>
     <div class="nd-filters">
       <label class="search">${icon('search')}<input type="search" placeholder="搜索节点、服务器、IP 或端口" aria-label="搜索节点"></label>
@@ -195,6 +201,7 @@ export function renderNodes(host, ctx) {
     }
     const server = byId.get(Number(button.closest('[data-vps]')?.dataset.vps || filter.value))
     const item = inbounds.find(n => n.id === Number(button.closest('[data-node]')?.dataset.node))
+    if (op === 'batch') return batchWizard(ctx, server)
     if (op === 'add') return nodeEditor(ctx, server?.monitor_only ? null : server)
     if (op === 'review') return reviewDeployment(server, refresh)
     if (op === 'edit') return nodeEditor(ctx, server, item)
@@ -402,7 +409,7 @@ function nodeEditor({ servers, inbounds, certs, refresh }, current, item = {}) {
     if (path()) rows.push(['请求路径', params.path, fields.path.value.trim()], ['Host', params.host, fields.host.value.trim()])
     const net = portProtocol(protocol.value)
     get('[data-network-summary]').textContent = enabled()
-      ? `部署前核对 ${net} ${body.port} 的入站规则、云安全组和端口映射。${net==='UDP'?'请用支持该协议的客户端测试，TCP 测延迟无法验证 UDP。':'部署后在 VPS 详情中测延迟，再用客户端验证。'}`
+      ? `部署前核对 ${net} ${body.port} 的入站规则、云安全组和端口映射。部署后在 VPS 详情中点击一键体检，再用客户端验证。${net.includes('UDP')?'TCP 测延迟无法验证 UDP。':''}`
       : '停用草稿不会自动清理防火墙规则。'
     get('[data-summary]').innerHTML = rows.map(([label, old, value]) =>
       `<div class="nd-compare"><small>${label}</small><div>

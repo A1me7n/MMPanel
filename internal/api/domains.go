@@ -166,5 +166,13 @@ func nodeSpec(in store.Inbound, addr string) xray.InboundSpec {
 	if spec.Security == "tls" && spec.SNI == "" && spec.ServerName == "" {
 		spec.SNI = strings.Trim(addr, "[]")
 	}
+	// Pinning a resolved IP for a probe or using a CDN must not replace
+	// the WebSocket Host. An explicit empty Host is rejected by some clients.
+	if spec.Security == "tls" && spec.Transport == "ws" && spec.Host == "" {
+		spec.Host = spec.SNI
+		if spec.Host == "" {
+			spec.Host = spec.ServerName
+		}
+	}
 	return spec
 }

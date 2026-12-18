@@ -34,6 +34,8 @@ type API struct {
 	totpMu           sync.Mutex // 串行处理密钥的生成、启用与停用
 	deployments      sync.Map   // serverID => *sync.Mutex
 	bindingsMu       sync.Mutex
+	backupMu         sync.Mutex
+	diagnostics      diagnosticGate
 	subscriptionHost atomic.Pointer[subscriptionHost]
 	subAccess        subFailureLimiter
 	listener         atomic.Pointer[listenerInfo]
@@ -150,6 +152,8 @@ func (a *API) routes() {
 	m.HandleFunc("POST /api/servers/{id}/token", a.auth(a.hRotateToken))
 	m.HandleFunc("GET /api/servers/{id}/install", a.auth(a.hInstallCmd))
 	m.HandleFunc("POST /api/servers/{id}/deploy", a.auth(a.hDeployServer))
+	m.HandleFunc("POST /api/servers/{id}/diagnose", a.auth(a.hDiagnose))
+	m.HandleFunc("POST /api/servers/{id}/batch-inbounds", a.auth(a.hBatchInbounds))
 	m.HandleFunc("GET /api/servers/{id}/config", a.auth(a.hServerConfig))
 	m.HandleFunc("POST /api/servers/{id}/traffic", a.auth(a.hPollServerTraffic))
 
@@ -173,6 +177,9 @@ func (a *API) routes() {
 	m.HandleFunc("GET /api/logs", a.auth(a.hLogs))
 	m.HandleFunc("GET /api/backup/download", a.auth(a.hBackup))
 	m.HandleFunc("POST /api/backup/restore", a.auth(a.hRestore))
+	m.HandleFunc("GET /api/backup/restore", a.auth(a.hRestoreStatus))
+	m.HandleFunc("POST /api/backup/restore/confirm", a.auth(a.hRestoreConfirm))
+	m.HandleFunc("DELETE /api/backup/restore", a.auth(a.hRestoreCancel))
 	m.HandleFunc("GET /api/security/events", a.auth(a.hSecurityEvents))
 	m.HandleFunc("GET /api/security/bans", a.auth(a.hSecurityBans))
 	m.HandleFunc("DELETE /api/security/bans/{ip}", a.auth(a.hUnban))
@@ -695,6 +702,15 @@ func (a *API) hCreateInbound(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "服务器不存在")
 		return
 	}
+	x := newInbound(req)
+	if _, err := a.st.CreateInbound(x); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "data": x})
+}
+
+func newInbound(req inboundReq) *store.Inbound {
 	if req.Name == "" {
 		req.Name = fmt.Sprintf("%s-%d", req.Protocol, req.Port)
 	}
@@ -729,13 +745,8 @@ func (a *API) hCreateInbound(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	pb, _ := json.Marshal(p)
-	x := &store.Inbound{ServerID: req.ServerID, Name: req.Name, Protocol: req.Protocol, Port: req.Port,
+	return &store.Inbound{ServerID: req.ServerID, Name: req.Name, Protocol: req.Protocol, Port: req.Port,
 		Transport: req.Transport, Security: req.Security, Params: string(pb), Core: req.Core, Enabled: true}
-	if _, err := a.st.CreateInbound(x); err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, map[string]any{"ok": true, "data": x})
 }
 
 func (a *API) hUpdateInbound(w http.ResponseWriter, r *http.Request) {
@@ -838,7 +849,7 @@ func (a *API) hAgentWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close()
 		return
 	}
-	ac := &agentConn{srvID: srv.ID, conn: conn, monitorOnly: hello.MonitorOnly, pending: map[string]chan msgIn{}}
+	ac := &agentConn{srvID: srv.ID, conn: conn, monitorOnly: hello.MonitorOnly, canDiagnose: hello.Diagnostics && !hello.MonitorOnly, pending: map[string]chan msgIn{}}
 	conn.SetPongHandler(ac.receivePong)
 	first := a.hub.Get(srv.ID) == nil
 	a.hub.Set(ac)
@@ -880,7 +891,7 @@ func (a *API) hAgentWS(w http.ResponseWriter, r *http.Request) {
 		case "result":
 			a.st.TouchServer(srv.ID)
 			ac.dispatch(m)
-		case "traffic":
+		case "traffic", "diagnostics":
 			ac.dispatch(m)
 		}
 	}

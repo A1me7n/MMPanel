@@ -6,6 +6,9 @@ import { renderNodes } from './nodes.js'
 import { renderSubscriptions } from './subscriptions.js'
 import { renderMaintenance } from './maintenance.js'
 import { renderDomains } from './domains.js'
+import { bindDiagnostics } from './diagnostics.js'
+
+bindDiagnostics(document)
 
 const groups = [
   ['个人工作台', {monitor:'VPS 总览', inbounds:'节点管理', subs:'我的订阅', traffic:'流量统计'}],

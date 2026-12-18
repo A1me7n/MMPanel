@@ -1,4 +1,6 @@
-# MMPanel 自用版 · 0.13.0
+# MMPanel 自用版 · 0.14.0
+
+多台机器统一配置、体检与恢复的具体操作见[运维指南](operations.md)。
 
 目标是用一个管理员账号管理多台 VPS，电脑和手机各自保存固定订阅链接。换机器或调整节点后，在客户端更新订阅即可。主控和 Agent 继续使用同一份 Go 程序，网页内嵌，数据保存在 SQLite。
 
@@ -80,7 +82,7 @@
 
 ### 节点已部署但连接超时
 
-部署成功表示 Agent 已应用配置。客户端能否使用还取决于入站端口能否从公网到达。以 VLESS + XHTTP + REALITY 为例，先在 VPS 详情点「测延迟」，再在节点机上用 `ss -lntp` 检查 Xray 是否在配置的 TCP 端口监听。若本机能连、外部超时，核对订阅地址、主机防火墙、云安全组和 NAT 映射。请只为实际使用的地址、端口和协议放行，具体规则见 [UFW 手册](https://manpages.ubuntu.com/manpages/noble/en/man8/ufw.8.html)。
+部署成功表示 Agent 已应用配置。客户端能否使用还取决于入站端口能否从公网到达。以 VLESS + XHTTP + REALITY 为例，先在 VPS 详情点「一键体检」，再在节点机上用 `ss -lntp` 检查 Xray 是否在配置的 TCP 端口监听。若本机能连、外部超时，核对订阅地址、主机防火墙、云安全组和 NAT 映射。请只为实际使用的地址、端口和协议放行，具体规则见 [UFW 手册](https://manpages.ubuntu.com/manpages/noble/en/man8/ufw.8.html)。
 
 主控到 Agent 的延迟反映监控连接。入站连通性和代理握手需分别验证。使用 v2rayN 时，取 V2Ray 格式订阅并用 Xray 内核复测。Hysteria2 和 TUIC 等 UDP 节点不能通过 TCP 端口探测判断可用性。
 
@@ -94,6 +96,8 @@
 | VMess TCP 明文、WebSocket TLS | 2 组通过 |
 | Trojan TLS、SOCKS5、Shadowsocks 2022 | 3 组通过 |
 | Hysteria2、AnyTLS、TUIC | 3 组通过 |
+| 五种推荐方案的实际 HTTPS 体检 | 通过 |
+| WebSocket TLS、Trojan 和 Hysteria2 批量保存、双内核部署、并发体检、撤销 | 通过 |
 | 拒绝无效配置、保留原连接能力、停用节点和移出订阅 | 通过 |
 | 主控 HTTPS、订阅独立 SNI 证书、订阅域名隐藏首页和管理接口 | 通过 |
 | WireGuard | 仅通过 sing-box 客户端配置检查 |

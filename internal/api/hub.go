@@ -13,6 +13,8 @@ import (
 // ---- 主控 ⇄ Agent 消息 ----
 
 type msgIn struct {
+	Diagnostics bool                        `json:"diagnostics,omitempty"`
+	Checks      []ListenerCheck             `json:"checks,omitempty"`
 	MonitorOnly bool                        `json:"monitor_only"`
 	Sample      *monitor.Sample             `json:"sample"`
 	Type        string                      `json:"type"` // hello / result / status / traffic
@@ -34,6 +36,7 @@ type fileSpec struct {
 }
 
 type msgOut struct {
+	Ports     []DiagnosticPort  `json:"ports,omitempty"`
 	Type      string            `json:"type"` // apply / status / traffic / acme-http
 	ID        string            `json:"id"`
 	Domain    string            `json:"domain,omitempty"`
@@ -46,6 +49,7 @@ type msgOut struct {
 }
 
 type agentConn struct {
+	canDiagnose bool
 	srvID       int64
 	conn        *websocket.Conn
 	writeMu     sync.Mutex

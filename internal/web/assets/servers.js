@@ -1,5 +1,6 @@
 import {api, esc, formDialog, modal, toast, copyText, icon} from './ui.js'
 import {reviewDeployment} from './nodes.js'
+import {diagnose} from './diagnostics.js'
 
 const endpoint = id => '/api/servers/'+id
 const post = {method:'POST'}
@@ -75,11 +76,7 @@ export async function serverAction(action,s,groups,refresh) {
     else await refresh()
     return
   }
-  if (action === 'ping') {
-    const {data} = await api(path+'/ping',post)
-    modal('入站延迟 · '+s.name, `<p class="muted">从主控向各入站端口建立 3 次 TCP 连接。</p><pre>${(data || []).map(x=>esc(`${x.name}  ${x.addr}  ${x.ok}/3  ${x.ok ? x.best_ms+' ms' : '未连接'}`)).join('\n') || '没有可测的入站'}</pre>`)
-    return
-  }
+  if (action === 'diagnose') return diagnose(s.id)
   if (action === 'deploy') return reviewDeployment(s,refresh)
   if (action !== 'traffic') return
   const d = await api(path+'/'+action,post)
@@ -91,7 +88,7 @@ export function actions(s,full = false) {
   const button = (op,label,cls='') => `<button data-action="${op}" class="${cls}">${label}</button>`
   return `<div class="row actions" data-server="${s.id}">
     ${button('edit','编辑')}${button('install','安装')}
-    ${full && !s.monitor_only ? button('ping','测延迟') : ''}
+    ${full && !s.monitor_only ? button('diagnose','一键体检') : ''}
     ${full && s.online && !s.monitor_only ? button('traffic','拉取流量') : ''}
     ${!s.monitor_only ? button('deploy','复核部署') : ''}
     ${button('delete','删除','del')}
