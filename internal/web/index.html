@@ -90,6 +90,8 @@ pre{background:#0a0c10;border:1px solid var(--line);border-radius:8px;padding:10
           <select id="inbProto" onchange="protoChanged()">
             <option value="vless">VLESS</option><option value="vmess">VMess</option>
             <option value="trojan">Trojan</option><option value="shadowsocks">Shadowsocks</option>
+            <option value="hysteria2">Hysteria2 (sing-box)</option><option value="anytls">AnyTLS (sing-box)</option>
+            <option value="wireguard">WireGuard (sing-box)</option>
           </select>
           <input id="inbPort" type="number" placeholder="端口" style="width:90px">
           <select id="inbTransport"><option value="tcp">tcp</option><option value="ws">ws</option></select>
@@ -127,6 +129,11 @@ pre{background:#0a0c10;border:1px solid var(--line);border-radius:8px;padding:10
           <h3>Telegram 通知（服务器上下线 / 证书将过期）</h3>
           <div class="row"><input id="tgToken" placeholder="bot token" style="width:300px"><input id="tgChat" placeholder="chat id"></div>
           <div class="row"><button class="pri" onclick="saveSettings()">保存</button><button onclick="testNotify()">发测试消息</button></div>
+        </div>
+        <div class="card">
+          <h3>HTTPS（自带 TLS）</h3>
+          <div class="row"><input id="tlsCert" placeholder="证书名（留空=HTTP）" style="width:220px"><button class="pri" onclick="saveTLS()">保存并重启生效</button></div>
+          <p class="muted">填证书库里的一张证书名，主控重启后就用 HTTPS 提供服务（证书每次握手从库里读，续期后自动生效）。也可以不改这里，直接在 Cloudflare Tunnel 上加 hostname 走 HTTPS。</p>
         </div>
         <div class="card">
           <h3>MCP 接口（给 AI 用）</h3>
@@ -248,7 +255,10 @@ async function deployServer(id){
 }
 function protoChanged(){
   const p=$('#inbProto').value;
-  if(p==='vless'){$('#inbSecurity').value='reality'}
+  const sbProto=['hysteria2','anytls','wireguard'].includes(p);
+  $('#inbTransport').disabled=sbProto;$('#inbSecurity').disabled=sbProto;
+  if(sbProto){$('#inbTransport').value='tcp';$('#inbSecurity').value=p==='wireguard'?'none':'tls'}
+  else if(p==='vless'){$('#inbSecurity').value='reality'}
   else if(p==='vmess'){$('#inbSecurity').value='tls'}
   else if(p==='trojan'){$('#inbSecurity').value='tls'}
   else {$('#inbSecurity').value='none'}
@@ -259,7 +269,7 @@ function renderInbounds(){
   for(const i of state.inbounds){
     const tr=document.createElement('tr');
     tr.innerHTML=`<td>${esc(i.name)}</td><td>${esc(map[i.server_id]||i.server_id)}</td>
-      <td><span class="tag">${esc(i.protocol)}</span></td><td class="mono">${i.port}</td>
+      <td><span class="tag">${esc(i.protocol)}</span> <span class="muted" style="font-size:11px">${esc(i.core||'xray')}</span></td><td class="mono">${i.port}</td>
       <td class="muted">${esc(i.transport)} / ${esc(i.security)}</td>
       <td class="mono muted">↑${fmtBytes(i.up)} ↓${fmtBytes(i.down)}</td>
       <td>${i.enabled?'<span class="tag on">启用</span>':'<span class="tag off">停用</span>'}</td>
@@ -334,13 +344,14 @@ async function delUser(id){if(!confirm('删除该用户？'))return;await api('/
 async function deployUser(id){const d=await api('/api/users/'+id+'/deploy',{method:'POST',body:JSON.stringify({})});toast(d.ok?'✅ '+(d.message||'已下发'):'❌ '+(d.error||''));}
 async function renderSettings(){
   const d=await api('/api/settings');
-  $('#tgToken').value=d.tg_bot_token||'';$('#tgChat').value=d.tg_chat_id||'';
+  $('#tgToken').value=d.tg_bot_token||'';$('#tgChat').value=d.tg_chat_id||'';$('#tlsCert').value=d.tls_cert_name||'';
   $('#mcpBox').textContent='endpoint: '+location.origin+'/mcp\ntoken: '+(d.mcp_token||'')+'\n\n工具: overview / list_servers / list_inbounds / create_inbound / deploy_server / deploy_inbound / poll_traffic / list_certs / create_subscription';
 }
 async function saveSettings(){
   const d=await api('/api/settings',{method:'POST',body:JSON.stringify({tg_bot_token:$('#tgToken').value.trim(),tg_chat_id:$('#tgChat').value.trim()})});
   toast(d.ok?'已保存':'保存失败');
 }
+async function saveTLS(){const r=await api('/api/settings',{method:'POST',body:JSON.stringify({tls_cert_name:$('#tlsCert').value.trim()})});toast(r.ok?'已保存，重启 mmpanel 服务后生效':'保存失败')}
 async function testNotify(){
   const d=await api('/api/settings/test-notify',{method:'POST',body:JSON.stringify({})});
   toast(d.ok?'已发送测试消息':'失败: '+(d.error||''));

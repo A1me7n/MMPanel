@@ -37,6 +37,7 @@ type Inbound struct {
 	Transport string `json:"transport"` // tcp / ws
 	Security  string `json:"security"`  // none / tls / reality
 	Params    string `json:"params"`    // JSON blob
+	Core      string `json:"core"`      // xray / sing-box
 	Enabled   bool   `json:"enabled"`
 	Up        int64  `json:"up"`
 	Down      int64  `json:"down"`
@@ -87,6 +88,7 @@ CREATE TABLE IF NOT EXISTS inbounds (
   transport TEXT NOT NULL DEFAULT 'tcp',
   security TEXT NOT NULL DEFAULT 'none',
   params TEXT NOT NULL DEFAULT '{}',
+  core TEXT NOT NULL DEFAULT 'xray',
   enabled INTEGER NOT NULL DEFAULT 1,
   up INTEGER NOT NULL DEFAULT 0,
   down INTEGER NOT NULL DEFAULT 0,
@@ -171,6 +173,7 @@ func Open(path string) (*Store, error) {
 	for _, stmt := range []string{
 		"ALTER TABLE inbounds ADD COLUMN up INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE inbounds ADD COLUMN down INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE inbounds ADD COLUMN core TEXT NOT NULL DEFAULT 'xray'",
 	} {
 		_, _ = db.Exec(stmt)
 	}
@@ -364,7 +367,7 @@ func (s *Store) TouchServer(id int64) {
 // ---------- Inbounds ----------
 
 func (s *Store) ListInbounds(serverID int64) ([]Inbound, error) {
-	q := "SELECT id,server_id,name,protocol,port,transport,security,params,enabled,up,down,created_at FROM inbounds"
+	q := "SELECT id,server_id,name,protocol,port,transport,security,params,core,enabled,up,down,created_at FROM inbounds"
 	args := []any{}
 	if serverID > 0 {
 		q += " WHERE server_id=?"
@@ -380,7 +383,7 @@ func (s *Store) ListInbounds(serverID int64) ([]Inbound, error) {
 	for rows.Next() {
 		var x Inbound
 		var en int
-		if err := rows.Scan(&x.ID, &x.ServerID, &x.Name, &x.Protocol, &x.Port, &x.Transport, &x.Security, &x.Params, &en, &x.Up, &x.Down, &x.CreatedAt); err != nil {
+		if err := rows.Scan(&x.ID, &x.ServerID, &x.Name, &x.Protocol, &x.Port, &x.Transport, &x.Security, &x.Params, &x.Core, &en, &x.Up, &x.Down, &x.CreatedAt); err != nil {
 			return nil, err
 		}
 		x.Enabled = en == 1
@@ -392,8 +395,8 @@ func (s *Store) ListInbounds(serverID int64) ([]Inbound, error) {
 func (s *Store) GetInbound(id int64) (*Inbound, error) {
 	var x Inbound
 	var en int
-	err := s.db.QueryRow("SELECT id,server_id,name,protocol,port,transport,security,params,enabled,up,down,created_at FROM inbounds WHERE id=?", id).
-		Scan(&x.ID, &x.ServerID, &x.Name, &x.Protocol, &x.Port, &x.Transport, &x.Security, &x.Params, &en, &x.Up, &x.Down, &x.CreatedAt)
+	err := s.db.QueryRow("SELECT id,server_id,name,protocol,port,transport,security,params,core,enabled,up,down,created_at FROM inbounds WHERE id=?", id).
+		Scan(&x.ID, &x.ServerID, &x.Name, &x.Protocol, &x.Port, &x.Transport, &x.Security, &x.Params, &x.Core, &en, &x.Up, &x.Down, &x.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -412,8 +415,11 @@ func (s *Store) CreateInbound(x *Inbound) (*Inbound, error) {
 	if !x.Enabled {
 		// 调用方默认 true；这里只在 false 且显式传入时保持 false
 	}
-	res, err := s.db.Exec(`INSERT INTO inbounds(server_id,name,protocol,port,transport,security,params,enabled,created_at)
-		VALUES(?,?,?,?,?,?,?,?,?)`, x.ServerID, x.Name, x.Protocol, x.Port, x.Transport, x.Security, x.Params, boolInt(x.Enabled), x.CreatedAt)
+	if x.Core == "" {
+		x.Core = "xray"
+	}
+	res, err := s.db.Exec(`INSERT INTO inbounds(server_id,name,protocol,port,transport,security,params,core,enabled,created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?)`, x.ServerID, x.Name, x.Protocol, x.Port, x.Transport, x.Security, x.Params, x.Core, boolInt(x.Enabled), x.CreatedAt)
 	if err != nil {
 		return nil, err
 	}

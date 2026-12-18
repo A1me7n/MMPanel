@@ -30,6 +30,8 @@ type InboundSpec struct {
 	Password  string `json:"password,omitempty"`     // trojan / ss
 	Method    string `json:"method,omitempty"`       // ss 加密方式
 	CertName  string `json:"cert_name,omitempty"`    // tls 用的证书名（证书库里）
+	ClientPrivateKey string `json:"client_private_key,omitempty"` // wireguard 客户端私钥
+	ServerPublicKey  string `json:"server_public_key,omitempty"`  // wireguard 服务端公钥
 	Clients   []Client `json:"clients,omitempty"`   // 额外用户（多用户）
 }
 

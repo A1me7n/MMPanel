@@ -28,10 +28,12 @@ type fileSpec struct {
 }
 
 type msgOut struct {
-	Type   string     `json:"type"` // apply / status / traffic
-	ID     string     `json:"id"`
-	Config any        `json:"config,omitempty"`
-	Files  []fileSpec `json:"files,omitempty"`
+	Type    string     `json:"type"` // apply / status / traffic
+	ID      string     `json:"id"`
+	Config    any               `json:"config,omitempty"`
+	SingBox   any               `json:"singbox,omitempty"`
+	WireGuard map[string]string `json:"wireguard,omitempty"`
+	Files     []fileSpec        `json:"files,omitempty"`
 }
 
 type agentConn struct {
@@ -95,7 +97,7 @@ func (a *agentConn) traffic() (msgIn, error) {
 	}
 }
 
-func (a *agentConn) apply(config any, files []fileSpec) (msgIn, error) {
+func (a *agentConn) apply(config any, singbox any, wg map[string]string, files []fileSpec) (msgIn, error) {
 	id := randID()
 	ch := make(chan msgIn, 1)
 	a.mu.Lock()
@@ -106,7 +108,7 @@ func (a *agentConn) apply(config any, files []fileSpec) (msgIn, error) {
 		delete(a.pending, id)
 		a.mu.Unlock()
 	}()
-	if err := a.write(msgOut{Type: "apply", ID: id, Config: config, Files: files}); err != nil {
+	if err := a.write(msgOut{Type: "apply", ID: id, Config: config, SingBox: singbox, WireGuard: wg, Files: files}); err != nil {
 		return msgIn{}, err
 	}
 	select {

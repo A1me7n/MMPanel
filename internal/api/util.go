@@ -33,6 +33,34 @@ if ! command -v xray >/dev/null 2>&1; then
   bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install >/dev/null 2>&1 || true
 fi
 mkdir -p /usr/local/etc/xray
+echo "[2.5/4] 检查 sing-box（Hysteria2/AnyTLS/WireGuard 用）..."
+if ! command -v sing-box >/dev/null 2>&1; then
+  (curl -fsSL https://sing-box.app/install.sh | sh) >/dev/null 2>&1 || true
+fi
+mkdir -p /usr/local/etc/sing-box
+if [ ! -f /usr/local/etc/sing-box/config.json ]; then
+  echo '{"outbounds":[{"type":"direct","tag":"direct"}]}' > /usr/local/etc/sing-box/config.json
+fi
+if command -v sing-box >/dev/null 2>&1 && [ ! -f /etc/systemd/system/sing-box.service ]; then
+  cat > /etc/systemd/system/sing-box.service <<'SUNIT'
+[Unit]
+Description=sing-box
+After=network-online.target
+[Service]
+ExecStart=/usr/local/bin/sing-box run -c /usr/local/etc/sing-box/config.json
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+[Install]
+WantedBy=multi-user.target
+SUNIT
+  systemctl daemon-reload
+  systemctl enable --now sing-box || true
+fi
+if ! command -v wg-quick >/dev/null 2>&1; then
+  apt-get install -y -qq wireguard-tools >/dev/null 2>&1 || true
+fi
+sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
 echo "[3/4] 写入 systemd 服务..."
 cat > /etc/systemd/system/mmpanel-agent.service <<EOF
 [Unit]

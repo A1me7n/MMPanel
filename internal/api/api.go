@@ -15,6 +15,7 @@ import (
 	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/curve25519"
 
+	"mmpanel/internal/sb"
 	"mmpanel/internal/store"
 	"mmpanel/internal/sub"
 	"mmpanel/internal/xray"
@@ -300,29 +301,43 @@ func buildSpec(in store.Inbound) xray.InboundSpec {
 	return s
 }
 
-func (a *API) serverConfig(serverID int64) (map[string]any, error) {
+// serverConfig 返回 (xray 配置, sing-box 配置)
+func (a *API) serverConfig(serverID int64) (map[string]any, map[string]any, map[string]string, error) {
 	list, err := a.st.ListInbounds(serverID)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	var specs []xray.InboundSpec
+	wg := map[string]string{}
+	var xspecs, sspecs []xray.InboundSpec
 	for _, in := range list {
 		if !in.Enabled {
 			continue
 		}
 		sp := buildSpec(in)
-		if users, err := a.st.InboundUsers(in.ID); err == nil {
-			for _, u := range users {
-				sp.Clients = append(sp.Clients, xray.Client{UUID: u.UUID, Password: u.Password, Email: "u-" + u.Name + "@mmpanel"})
+		if in.Protocol != "wireguard" {
+			if users, err := a.st.InboundUsers(in.ID); err == nil {
+				for _, u := range users {
+					sp.Clients = append(sp.Clients, xray.Client{UUID: u.UUID, Password: u.Password, Email: "u-" + u.Name + "@mmpanel"})
+				}
 			}
 		}
-		specs = append(specs, sp)
+		if in.Protocol == "wireguard" {
+			wg["wg-"+in.Name] = sb.WireGuardConf(sp, in.Name)
+		} else if in.Core == "sing-box" {
+			sspecs = append(sspecs, sp)
+		} else {
+			xspecs = append(xspecs, sp)
+		}
 	}
-	return xray.BuildConfig(specs), nil
+	var sbc map[string]any
+	if len(sspecs) > 0 {
+		sbc = sb.BuildConfig(sspecs)
+	}
+	return xray.BuildConfig(xspecs), sbc, wg, nil
 }
 
 func (a *API) deployServer(serverID int64) (string, error) {
-	cfg, err := a.serverConfig(serverID)
+	cfg, sbc, wgc, err := a.serverConfig(serverID)
 	if err != nil {
 		return "", err
 	}
@@ -331,7 +346,7 @@ func (a *API) deployServer(serverID int64) (string, error) {
 		return "", errors.New("该服务器不在线（Agent 未连接）")
 	}
 	files, _ := a.certFiles(serverID)
-	r, err := c.apply(cfg, files)
+	r, err := c.apply(cfg, sbc, wgc, files)
 	if err != nil {
 		return "", err
 	}
@@ -376,12 +391,12 @@ func (a *API) hPollServerTraffic(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) hServerConfig(w http.ResponseWriter, r *http.Request) {
-	cfg, err := a.serverConfig(idParam(r))
+	cfg, sbc, wgc, err := a.serverConfig(idParam(r))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, map[string]any{"ok": true, "config": cfg})
+	writeJSON(w, map[string]any{"ok": true, "config": cfg, "singbox_config": sbc, "wireguard": wgc})
 }
 
 // ---------------- Inbounds ----------------
@@ -407,6 +422,7 @@ type inboundReq struct {
 	Transport string         `json:"transport"`
 	Security  string         `json:"security"`
 	Params    map[string]any `json:"params"`
+	Core      string         `json:"core"`
 	Enabled   *bool          `json:"enabled"`
 }
 
@@ -428,6 +444,22 @@ func fillDefaults(req *inboundReq) map[string]any {
 		}
 	}
 	switch req.Protocol {
+	case "hysteria2", "anytls":
+		set("password", xray.RandomPassword())
+		set("sni", "www.example.com")
+		if req.Security == "" || req.Security == "none" {
+			req.Security = "tls"
+		}
+	case "wireguard":
+		if str("private_key") == "" {
+			priv, pub := realityKeys()
+			cpriv, cpub := realityKeys()
+			p["private_key"] = priv
+			p["server_public_key"] = pub
+			p["client_private_key"] = cpriv
+			p["public_key"] = cpub
+		}
+		set("target", "172.19.0.2/32")
 	case "vless":
 		set("uuid", xray.NewUUID())
 		if req.Security == "reality" {
@@ -496,9 +528,16 @@ func (a *API) hCreateInbound(w http.ResponseWriter, r *http.Request) {
 		req.Security = "none"
 	}
 	p := fillDefaults(&req)
+	if req.Core == "" {
+		if sb.IsSingBoxProto(req.Protocol) {
+			req.Core = "sing-box"
+		} else {
+			req.Core = "xray"
+		}
+	}
 	pb, _ := json.Marshal(p)
 	x := &store.Inbound{ServerID: req.ServerID, Name: req.Name, Protocol: req.Protocol, Port: req.Port,
-		Transport: req.Transport, Security: req.Security, Params: string(pb), Enabled: true}
+		Transport: req.Transport, Security: req.Security, Params: string(pb), Core: req.Core, Enabled: true}
 	if _, err := a.st.CreateInbound(x); err != nil {
 		writeErr(w, 500, err.Error())
 		return

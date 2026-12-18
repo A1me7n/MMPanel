@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+	"mmpanel/internal/sb"
 	"mmpanel/internal/xray"
 )
 
@@ -21,6 +22,9 @@ func Clash(entries []Entry, subName string) []byte {
 	var names []string
 	for _, e := range entries {
 		p := xray.ClashProxy(e.Spec, e.Addr, e.Label)
+		if p == nil {
+			p = sb.ClashProxy(e.Spec, e.Addr, e.Label)
+		}
 		if p == nil {
 			continue
 		}
@@ -64,7 +68,11 @@ func Clash(entries []Entry, subName string) []byte {
 func V2Ray(entries []Entry) []byte {
 	var lines []string
 	for _, e := range entries {
-		if l := xray.ShareLink(e.Spec, e.Addr, e.Label); l != "" {
+		l := xray.ShareLink(e.Spec, e.Addr, e.Label)
+		if l == "" {
+			l = sb.ShareLink(e.Spec, e.Addr, e.Label)
+		}
+		if l != "" {
 			lines = append(lines, l)
 		}
 	}
@@ -76,6 +84,9 @@ func SingBox(entries []Entry, subName string) []byte {
 	var outs []any
 	for _, e := range entries {
 		o := xray.SingBoxOutbound(e.Spec, e.Addr, e.Label)
+		if o == nil {
+			o = sb.SingBoxOutbound(e.Spec, e.Addr, e.Label)
+		}
 		if o == nil {
 			continue
 		}

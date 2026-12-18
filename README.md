@@ -6,12 +6,15 @@
 > 纯 Go 单二进制（主控和 Agent 同一个程序），SQLite 存储，前端内嵌。
 > 不依赖 Docker / Node / PostgreSQL。
 
-## 功能（v0.3 已实现）
+## 功能（v0.4 已实现）
 
 - **Master-Agent 架构**：Agent 通过 WebSocket 连回主控（自动重连），主控下发 Xray 配置、Agent 落盘 + 校验 + 重启
 - **服务器管理**：添加/删除/改地址、轮换 token、一键安装命令（curl 一条命令装 Agent）
-- **入站管理**：VLESS（含 REALITY 自动生成 x25519 密钥对）/ VMess / Trojan / Shadowsocks；
-  传输 tcp / ws；安全层 reality / tls / none
+- **入站管理**：7 种协议
+  - xray 核心：VLESS（含 REALITY，自动生成 x25519 密钥对）/ VMess / Trojan / Shadowsocks；传输 tcp / ws
+  - sing-box 核心：**Hysteria2** / **AnyTLS**（自动补 password、SNI，证书来自证书库）
+  - 内核 WireGuard：生成 `/etc/wireguard/wg-<name>.conf`（含 iptables NAT 规则），Agent 用 `wg-quick up` 拉起
+  - 协议决定核心（自动），部署时同时下发 xray 配置、sing-box 配置、wireguard 配置和证书文件
 - **Xray 配置自动生成**：stats、sniffing、geoip:private 阻断、freedom/blackhole 出站
 - **订阅**：一个订阅对应一组入站；三种格式自动识别（Clash/mihomo YAML、V2Ray base64、sing-box JSON）
 - **Web UI**：登录 / 概览 / 服务器 / 入站 / 订阅 / 证书 / 设置
@@ -25,6 +28,7 @@
 - **订阅 6 种格式**：Clash/mihomo/stash、V2Ray(base64)、sing-box、Surge、Loon、QuantumultX；按 `?format=` 或 UA 自动识别（Surge/Loon/Quantumult/stash 都认）；Surge/Loon/QX 三种按公开语法生成，**还没用真实客户端验证过**
 - **订阅过期/超额拦截**：`/sub/<token>` 命中过期或超额返回 403
 - **ACME 自动续期**：每天检查 `source=acme` 证书，到期前 15 天内自动重签并下发到引用它的服务器（凭据存本地 sqlite `acme_meta` 表）
+- **HTTPS**：设置页填 `tls_cert_name` → 重启主控即用该证书起 TLS（每次握手实时从证书库读，续期自动生效）；也可以走 Cloudflare Tunnel
 
 ## 快速开始（主控）
 
@@ -109,7 +113,7 @@ internal/web/index.html   单页前端（go:embed）
 - [x] 订阅格式扩展到 6 种
 - [x] ACME 自动续期
 - [ ] 用户/套餐体系（流量、周期、限速、节点范围）、Telegram 绑定 + Mini App
-- [ ] 更多协议：Hysteria2 / AnyTLS / Snell / Mieru / WireGuard / Miu
+- [x] 更多协议：Hysteria2 / AnyTLS（sing-box）+ WireGuard（内核 wg-quick）；**Snell / Mieru / Miu 没做**（Snell 闭源分发、Mieru 有自己的客户端配置体系、Miu 是原产品自研协议）
 - [ ] 模板系统（V2 ACL4SSR → V3 mihomo）、12+ 客户端格式
 - [ ] 节点测速、限速器、端口转发 / 反向隧道 / XHTTP
 - [ ] 通知补充：SMTP/webhook、WebDAV/S3 备份
@@ -123,6 +127,13 @@ internal/web/index.html   单页前端（go:embed）
 2. Add a public hostname：`panel.404.wiki` → Service `HTTP` → `127.0.0.1:12889`
 
 保存即生效（DNS 记录会自动建）。这样登录 cookie 才走 HTTPS。也可以自己在 nginx 上做 443 反代。
+
+## 已知限制（v0.4）
+
+- 流量统计只覆盖 xray 核心的入站（sing-box 官方 release 没有编译 v2ray_api，WireGuard 走内核没有计数）
+- WireGuard 只支持单 peer（多 peer 需要每个 peer 一个客户端公钥，目前接口没开放）
+- Snell / Mieru / Miu 三种协议未实现（原因见路线图）
+- Surge / Loon / QuantumultX 三种订阅格式是按公开语法生成的，没用真客户端验证过
 
 ## 注意事项
 

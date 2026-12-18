@@ -36,13 +36,15 @@ func (a *API) hGetSettings(w http.ResponseWriter, r *http.Request) {
 		"tg_bot_token": a.st.GetSetting("tg_bot_token"),
 		"tg_chat_id":   a.st.GetSetting("tg_chat_id"),
 		"mcp_token":    a.mcpToken(),
+		"tls_cert_name": a.st.GetSetting("tls_cert_name"),
 	})
 }
 
 func (a *API) hSetSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TgBotToken string `json:"tg_bot_token"`
-		TgChatID   string `json:"tg_chat_id"`
+		TgBotToken  string `json:"tg_bot_token"`
+		TgChatID    string `json:"tg_chat_id"`
+		TLSCertName string `json:"tls_cert_name"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "请求格式错误")
@@ -54,6 +56,7 @@ func (a *API) hSetSettings(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.TgChatID) != "" {
 		_ = a.st.SetSetting("tg_chat_id", strings.TrimSpace(req.TgChatID))
 	}
+	_ = a.st.SetSetting("tls_cert_name", strings.TrimSpace(req.TLSCertName))
 	writeJSON(w, map[string]any{"ok": true})
 }
 
