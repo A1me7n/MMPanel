@@ -220,7 +220,7 @@ rules:
           <h3>Cloudflare 一键签证书（DNS-01，推荐）</h3>
           <div class="row"><input id="cfToken" placeholder="Cloudflare API Token（Zone:Read + DNS:Edit）" style="width:460px"><button class="pri" onclick="cfSave()">验证并保存</button></div>
           <div id="cfZones" class="row muted"></div>
-          <div class="row"><input id="cfDomain" placeholder="域名，如 tr.404.wiki 或 *.404.wiki" style="width:240px"><input id="cfEmail" placeholder="邮箱（可空）"><button class="pri" onclick="cfIssue()">申请证书</button></div>
+          <div class="row"><input id="cfDomain" placeholder="域名，如 tr.example.com 或 *.404.wiki" style="width:240px"><input id="cfEmail" placeholder="邮箱（可空）"><button class="pri" onclick="cfIssue()">申请证书</button></div>
           <p class="muted">Token 保存在面板设置里，之后每天检查、到期前 15 天自动续期（同 DNS-01）。</p>
         </div>
         <div class="card">
