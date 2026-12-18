@@ -87,6 +87,7 @@ func TestSourceStructured(t *testing.T) {
 		}
 	}
 	entries[0].Spec.Transport = "xhttp"
+	entries[0].Spec.Flow = "" // Vision requires the raw TCP transport.
 	entries[0].Spec.Host = "host.example.org"
 	entries[0].Spec.Path = "/hello"
 	entries[0].Spec.Mode = "auto"

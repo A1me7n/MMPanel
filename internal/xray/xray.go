@@ -10,6 +10,13 @@ import (
 	"strings"
 )
 
+// Nodes without a managed TLS certificate rely on this local pair. Both
+// renderers and the Agent's diagnostic use these exact, fixed paths.
+const (
+	DefaultCertPath = "/usr/local/etc/xray/cert.crt"
+	DefaultKeyPath  = "/usr/local/etc/xray/cert.key"
+)
+
 // InboundSpec 是生成 xray 配置 / 分享链接用的统一入参
 type InboundSpec struct {
 	Name             string   `json:"name"`
@@ -154,7 +161,7 @@ func buildInbound(s InboundSpec) map[string]any {
 		stream["realitySettings"] = rs
 	case "tls":
 		stream["security"] = "tls"
-		certFile, keyFile := "/usr/local/etc/xray/cert.crt", "/usr/local/etc/xray/cert.key"
+		certFile, keyFile := DefaultCertPath, DefaultKeyPath
 		if s.CertName != "" {
 			certFile = "/usr/local/etc/xray/certs/" + s.CertName + ".crt"
 			keyFile = "/usr/local/etc/xray/certs/" + s.CertName + ".key"

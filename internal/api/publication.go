@@ -24,18 +24,107 @@ type publicationNode struct {
 }
 
 type publication struct {
-	Entries []sub.Entry
-	Nodes   []publicationNode
-	Used    int64
+	Entries     []sub.Entry
+	Nodes       []publicationNode
+	Used        int64
+	unsupported int
+}
+
+// Take one snapshot for the preview and all three format counts. Keep
+// credentials separate from publicationNode, which is safe for the UI.
+type subscriptionCandidate struct {
+	node  publicationNode
+	entry *sub.Entry
+}
+
+type subscriptionInputs struct {
+	candidates []subscriptionCandidate
+	used       int64
+}
+
+func (p *subscriptionInputs) add(node publicationNode, entry *sub.Entry) {
+	p.candidates = append(p.candidates, subscriptionCandidate{node, entry})
+}
+
+func (a *API) publishSub(s *store.Subscription, format string) (publication, error) {
+	all, err := a.collectSubscription(s)
+	if err != nil {
+		return publication{}, err
+	}
+	return all.forFormat(format), nil
+}
+
+type subscriptionLabels map[string]int
+
+// Both subscription routes share the same built-in names and group names.
+func newSubscriptionLabels() subscriptionLabels {
+	return subscriptionLabels{
+		"DIRECT": 1, "direct": 1, "REJECT": 1, "REJECT-DROP": 1, "PASS": 1, "COMPATIBLE": 1, "GLOBAL": 1,
+		"♻️ 自动选择": 1, "🚀 节点选择": 1, "🐟 漏网之鱼": 1,
+	}
+}
+
+func (labels subscriptionLabels) unique(base string) string {
+	name := base
+	for labels[name] > 0 {
+		labels[base]++
+		suffix := fmt.Sprintf(" (%d)", labels[base])
+		name = fmt.Sprintf("%.*s%s", 128-utf8.RuneCountInString(suffix), base, suffix)
+	}
+	labels[name] = 1
+	return name
+}
+
+func (all subscriptionInputs) forFormat(format string) publication {
+	p := publication{Nodes: make([]publicationNode, 0, len(all.candidates)), Used: all.used}
+	labels := newSubscriptionLabels()
+	for _, candidate := range all.candidates {
+		node := candidate.node
+		if candidate.entry != nil {
+			entry := *candidate.entry
+			if reason := sub.UnsupportedReason(entry, format); reason != "" {
+				node.Reason = reason
+				p.unsupported++
+			} else {
+				node.Name = labels.unique(node.Name)
+				node.Included = true
+				entry.Label = node.Name
+				p.Entries = append(p.Entries, entry)
+			}
+		}
+		p.Nodes = append(p.Nodes, node)
+	}
+	return p
+}
+
+type formatCount struct {
+	Included int `json:"included"`
+	Skipped  int `json:"skipped"`
+}
+
+func (all subscriptionInputs) counts(selected string, p publication) map[string]formatCount {
+	counts := make(map[string]formatCount, 3)
+	for _, f := range []string{"v2ray", "clash", "singbox"} {
+		n := len(p.Entries)
+		if f != selected {
+			n = 0
+			for _, c := range all.candidates {
+				if c.entry != nil && sub.Supports(*c.entry, f) {
+					n++
+				}
+			}
+		}
+		counts[f] = formatCount{Included: n, Skipped: len(all.candidates) - n}
+	}
+	return counts
 }
 
 // The current scope and enabled flag can revoke a node immediately. For an
 // opted-in subscription, only a successful receipt may change its credentials.
-func (a *API) publishSub(s *store.Subscription, format string) (publication, error) {
-	p := publication{Nodes: []publicationNode{}}
-	labels := map[string]bool{"DIRECT": true, "direct": true, "♻️ 自动选择": true, "🚀 节点选择": true, "🐟 漏网之鱼": true}
+func (a *API) collectSubscription(s *store.Subscription) (subscriptionInputs, error) {
+	var p subscriptionInputs
 	if s.ImportsOnly {
-		return a.publishImports(p, s, format, labels)
+		return a.publishImports(p, s)
 	}
 	var ids []int64
 	if err := json.Unmarshal([]byte(s.InboundIDs), &ids); err != nil {
@@ -59,7 +148,7 @@ func (a *API) publishSub(s *store.Subscription, format string) (publication, err
 		node := publicationNode{ID: in.ID, ServerID: in.ServerID, Name: in.Name, Protocol: in.Protocol, Port: in.Port}
 		if !in.Enabled {
 			node.Reason = "已停用"
-			p.Nodes = append(p.Nodes, node)
+			p.add(node, nil)
 			continue
 		}
 		if _, ok := addresses[in.ServerID]; !ok {
@@ -90,7 +179,7 @@ func (a *API) publishSub(s *store.Subscription, format string) (publication, err
 			x, ok := confirmed[in.ID]
 			if !ok {
 				node.Reason = "尚未成功部署"
-				p.Nodes = append(p.Nodes, node)
+				p.add(node, nil)
 				continue
 			}
 			effective = x
@@ -102,40 +191,26 @@ func (a *API) publishSub(s *store.Subscription, format string) (publication, err
 			}
 		}
 		addr := strings.TrimSpace(addresses[in.ServerID])
-		p.Used += in.Up + in.Down
-		entry := sub.Entry{Spec: nodeSpec(effective, addr), Addr: addr, Label: effective.Name}
-		switch {
-		case addr == "":
+		p.used += in.Up + in.Down
+		if addr == "" {
 			node.Reason = "服务器未填写地址"
-		case !sub.Supports(entry, format):
-			node.Reason = "所选格式无法完整导出此节点"
-			if effective.Transport == "xhttp" {
-				node.Reason = "所选格式无法导出 XHTTP，请用 V2Ray 格式导入 Xray"
-			}
-		default:
-			// Name collisions make a generated group ambiguous on several clients.
-			for n := 2; labels[entry.Label]; n++ {
-				entry.Label = fmt.Sprintf("%s (%d)", effective.Name, n)
-			}
-			labels[entry.Label] = true
-			node.Name = entry.Label
-			node.Included = true
-			p.Entries = append(p.Entries, entry)
+			p.add(node, nil)
+		} else {
+			p.add(node, &sub.Entry{Spec: nodeSpec(effective, addr), Addr: addr, Label: effective.Name})
 		}
-		p.Nodes = append(p.Nodes, node)
 	}
 	for _, id := range ids {
 		if selected[id] {
-			p.Nodes = append(p.Nodes, publicationNode{ID: id, Name: fmt.Sprintf("节点 #%d", id), Reason: "已删除"})
+			p.add(publicationNode{ID: id, Name: fmt.Sprintf("节点 #%d", id), Reason: "已删除"}, nil)
 			delete(selected, id)
 		}
 	}
-	return a.publishImports(p, s, format, labels)
+	return a.publishImports(p, s)
 }
 
 // An empty managed scope historically means "all". Imported links are always
 // private until explicitly selected, even in dynamic or deployed-only feeds.
-func (a *API) publishImports(p publication, s *store.Subscription, format string, labels map[string]bool) (publication, error) {
+func (a *API) publishImports(p subscriptionInputs, s *store.Subscription) (subscriptionInputs, error) {
 	if (s.ImportIDs == "" || s.ImportIDs == "[]") && (s.SourceIDs == "" || s.SourceIDs == "[]") {
 		return p, nil
 	}
@@ -168,7 +243,7 @@ func (a *API) publishImports(p publication, s *store.Subscription, format string
 	}
 	for _, sourceID := range sources {
 		if len(groups[sourceID]) == 0 {
-			p.Nodes = append(p.Nodes, publicationNode{SourceID: sourceID, Imported: true, Name: fmt.Sprintf("订阅源 #%d", sourceID), Reason: "已删除或暂无节点"})
+			p.add(publicationNode{SourceID: sourceID, Imported: true, Name: fmt.Sprintf("订阅源 #%d", sourceID), Reason: "已删除或暂无节点"}, nil)
 		}
 		ids = append(ids, groups[sourceID]...)
 	}
@@ -184,7 +259,7 @@ func (a *API) publishImports(p publication, s *store.Subscription, format string
 		if x == nil {
 			node.Name = fmt.Sprintf("外部节点 #%d", id)
 			node.Reason = "已删除"
-			p.Nodes = append(p.Nodes, node)
+			p.add(node, nil)
 			continue
 		}
 		in, err := sub.ParseImport(x.Link)
@@ -198,22 +273,16 @@ func (a *API) publishImports(p publication, s *store.Subscription, format string
 			node.Reason = "已停用"
 		case err != nil || !sub.ValidImportName(x.Name):
 			node.Reason = "链接或名称无效，请更新"
-		case format != "v2ray":
-			node.Reason = "外部链接仅按原协议导出，请选 V2Ray 格式"
 		case published[key]:
 			node.Reason = "相同连接已发布，自动去重"
 		default:
 			published[key] = true
-			for n := 2; labels[node.Name]; n++ {
-				suffix := fmt.Sprintf(" (%d)", n)
-				node.Name = fmt.Sprintf("%.*s%s", 128-utf8.RuneCountInString(suffix), x.Name, suffix)
-			}
-			labels[node.Name] = true
-			node.Included = true
-			node.Reason = "外部节点 · 保留原协议参数"
-			p.Entries = append(p.Entries, sub.Entry{Label: node.Name, OriginalURI: in.Link(node.Name)})
+			node.Reason = "外部节点"
+			entry := in.Entry(node.Name)
+			p.add(node, &entry)
+			continue
 		}
-		p.Nodes = append(p.Nodes, node)
+		p.add(node, nil)
 	}
 	return p, nil
 }

@@ -262,7 +262,7 @@ func (a *API) deploymentState(p *deploymentPlan) deploymentState {
 		state.Warning = strings.TrimSpace(p.blocked + " " + state.Warning)
 	}
 	if len(p.history) > 0 && !p.history[0].OK {
-		state.Status, state.Error = "failed", p.history[0].Error
+		state.Status, state.Error = "failed", p.failureDetail(p.history[0])
 	}
 	if item, ok := a.deployments.Load(p.serverID); ok {
 		lock := item.(*sync.Mutex)
@@ -361,6 +361,13 @@ func (a *API) deployVersion(serverID int64, expected string, automatic bool) (st
 	if saveErr := a.st.RecordDeployment(serverID, receipt, d); saveErr != nil {
 		return "", "", errors.New("无法保存部署回执，请核对节点实际配置")
 	}
+	if err != nil && !automatic {
+		// Give the submitting client the same targeted help as the status
+		// page. Keep only the sanitized failure category in history.
+		if detail := p.failureDetail(receipt); detail != receipt.Error {
+			err = errors.New(detail)
+		}
+	}
 	return message, d.Version, err
 }
 
@@ -381,6 +388,11 @@ func (p *deploymentPlan) send(c *agentConn) (string, error) {
 		return "", errors.New("未收到有效的 Agent 回执，请检查连接")
 	case !result.OK:
 		// Raw agent output may contain credentials. Persist only known failure categories.
+		for _, core := range []string{"xray", "sing-box"} {
+			if result.Msg == core+MissingLocalTLS {
+				return "", errors.New(core + MissingLocalTLS)
+			}
+		}
 		for _, reason := range []string{"恢复原配置失败", "未安装 xray", "未安装 sing-box", "未安装 wireguard-tools", "配置文件写入失败", "WireGuard 启动失败", "独立服务部署失败", "写入证书文件失败", "xray 配置校验失败", "sing-box 配置校验失败", "xray 重启失败", "sing-box 重启失败", "配置 JSON 解析失败"} {
 			if strings.Contains(result.Msg, reason) {
 				return "", errors.New(reason + "，请检查节点日志")

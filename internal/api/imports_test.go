@@ -18,14 +18,14 @@ func TestImportedLinksArePrivateUntilSelected(t *testing.T) {
 	c.request("POST", endpoint+"/1/link", nil, 401)
 	c.login()
 	dynamic := subResponse(t, c.request("POST", "/api/subscriptions", map[string]any{"name": "dynamic"}, 200).Body.Bytes())
-	uri := `vless\://client-credential@node.example:24321?encryption=none&security=reality&sni=www\.example.com&fp=chrome&pbk=` +
+	uri := `vless\://76ef279a-18aa-477f-9fc7-a9be45dd7231@node.example:24321?encryption=none&security=reality&sni=www\.example.com&fp=chrome&pbk=` +
 		base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("q", 32))) +
 		`&sid=ab183283&type=xhttp&host=www\.example.com&path=%2Fdemo&mode=auto#Example`
 	normal := strings.ReplaceAll(uri, `\`, "")
 	req := map[string]any{"link": uri}
 	for _, p := range []string{endpoint + "/preview", endpoint} {
 		r := c.request("POST", p, req, 200)
-		if r.Header().Get("Cache-Control") != "no-store" || strings.Contains(r.Body.String(), "credential") || strings.Contains(r.Body.String(), "pbk") || !strings.Contains(r.Body.String(), "xhttp") {
+		if r.Header().Get("Cache-Control") != "no-store" || strings.Contains(r.Body.String(), "76ef279a") || strings.Contains(r.Body.String(), "pbk") || !strings.Contains(r.Body.String(), "xhttp") {
 			t.Fatal("missing metadata or link leaked")
 		}
 	}
@@ -39,7 +39,7 @@ func TestImportedLinksArePrivateUntilSelected(t *testing.T) {
 	c.request("PUT", first, map[string]any{"name": "x\ny"}, 400)
 	c.request("POST", endpoint, map[string]any{"link": "trojan://secret@edge.example:443"}, 200)
 	summary := c.request("GET", endpoint, nil, 200).Body.String()
-	if strings.Contains(summary, "credential") || strings.Contains(summary, "secret") || !strings.Contains(summary, `"protocol":"vless"`) {
+	if strings.Contains(summary, "76ef279a") || strings.Contains(summary, "secret") || !strings.Contains(summary, `"protocol":"vless"`) {
 		t.Fatal("bad list metadata")
 	}
 	var out struct{ Link string }
@@ -68,10 +68,14 @@ func TestImportedLinksArePrivateUntilSelected(t *testing.T) {
 	if feed(only) != normal {
 		t.Fatal("lost XHTTP parameters or published unrelated links")
 	}
-	c.request("GET", "/sub/"+only.Token+"?format=clash", nil, 422)
+	clash := c.request("GET", "/sub/"+only.Token+"?format=clash", nil, 200).Body.String()
+	if !strings.Contains(clash, "xhttp-opts:") || !strings.Contains(clash, "reality-opts:") || !strings.Contains(clash, "/demo") {
+		t.Fatal("Mihomo conversion lost XHTTP or REALITY")
+	}
+	c.request("GET", "/sub/"+only.Token+"?format=singbox", nil, 422)
 	priv := fmt.Sprintf("/api/subscriptions/%d", only.ID)
 	summary = c.request("GET", priv+"/preview?nodes_only=1&format=v2ray", nil, 200).Body.String()
-	if strings.Contains(summary, "credential") || !strings.Contains(summary, `"imported":true`) {
+	if strings.Contains(summary, "76ef279a") || !strings.Contains(summary, `"imported":true`) {
 		t.Fatal("invalid preview")
 	}
 	only = subResponse(t, c.request("POST", priv+"/rotate", nil, 200).Body.Bytes())
@@ -99,7 +103,7 @@ func TestImportedLinksArePrivateUntilSelected(t *testing.T) {
 		t.Fatal("duplicate node names in feed")
 	}
 	c.request("PUT", first, map[string]any{"enabled": false}, 200)
-	if strings.Contains(feed(mixed), "credential") {
+	if strings.Contains(feed(mixed), "76ef279a") {
 		t.Fatal("disabled link still published")
 	}
 	c.request("PUT", first, map[string]any{"enabled": true, "name": "alias", "link": "trojan://demo@new.example:443#base"}, 200)

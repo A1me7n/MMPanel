@@ -265,7 +265,21 @@ func (f *sourceFields) link(sing bool) string {
 		}
 		return "ss://" + base64.RawURLEncoding.EncodeToString([]byte(method+":"+pass)) + "@" + address + "#" + url.PathEscape(name)
 	}
-	var user string
+	if kind == key("socks5", "socks") {
+		if sing && f.number("version") != 5 {
+			return ""
+		}
+		user, pass := f.text("username"), f.text("password")
+		if !f.done() || (user == "") != (pass == "") {
+			return ""
+		}
+		u := &url.URL{Scheme: "socks5", Host: address, Fragment: name}
+		if user != "" {
+			u.User = url.UserPassword(user, pass)
+		}
+		return u.String()
+	}
+	var user, password string
 	q := url.Values{}
 	set := func(k, v string) {
 		if v != "" {
@@ -279,15 +293,22 @@ func (f *sourceFields) link(sing bool) string {
 			q.Set("encryption", "none")
 			set("flow", f.text("flow"))
 		}
-	case "trojan", "hysteria2":
+	case "trojan", "hysteria2", "anytls":
 		user = f.text("password")
+	case "tuic":
+		user, password = f.text("uuid"), f.text("password")
+		if password == "" {
+			return ""
+		}
+		set("congestion_control", f.text(key("congestion-controller", "congestion_control")))
+		set("udp_relay_mode", f.text(key("udp-relay-mode", "udp_relay_mode")))
 	default:
 		return ""
 	}
 	if user == "" {
 		return ""
 	}
-	tlsRequired := kind == "trojan" || kind == "hysteria2"
+	tlsRequired := kind == "trojan" || kind == "hysteria2" || kind == "tuic" || kind == "anytls"
 	tls := tlsRequired
 	if sing {
 		t := f.child("tls")
@@ -339,8 +360,13 @@ func (f *sourceFields) link(sing bool) string {
 	if !tls && (tlsRequired || q.Has("sni") || q.Has("fp") || q.Has("alpn")) {
 		return ""
 	}
-	if kind == "hysteria2" {
-		if q.Has("fp") || q.Has("alpn") {
+	switch kind {
+	case "tuic", "anytls":
+		if kind == "tuic" && q.Has("fp") {
+			return ""
+		}
+	case "hysteria2":
+		if q.Has("fp") {
 			return ""
 		}
 		if sing {
@@ -354,7 +380,7 @@ func (f *sourceFields) link(sing bool) string {
 		if q.Has("obfs") != q.Has("obfs-password") {
 			return ""
 		}
-	} else {
+	default:
 		if !q.Has("security") {
 			if tls {
 				q.Set("security", "tls")
@@ -423,5 +449,8 @@ func (f *sourceFields) link(sing bool) string {
 		return ""
 	}
 	u := &url.URL{Scheme: kind, User: url.User(user), Host: address, RawQuery: q.Encode(), Fragment: name}
+	if kind == "tuic" {
+		u.User = url.UserPassword(user, password)
+	}
 	return u.String()
 }

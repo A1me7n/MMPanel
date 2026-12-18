@@ -33,17 +33,27 @@
 .sub-heading button .icon,.sub-foot .icon {width:15px;height:15px}
 .sub-heading h2 {font-size:18px;overflow-wrap:anywhere;line-height:1.35;margin:0 0 3px}
 .sub-summary {
-  margin-top:auto;width:100%;display:grid;text-align:left;grid-template-columns:minmax(0,1fr) auto;
-  gap:7px 6px;align-items:center;border:1px solid transparent;background:var(--soft);padding:13px 14px;
+  margin-top:auto;border:1px solid var(--line);border-radius:12px;overflow:hidden;
 }
-.sub-summary:hover {border-color:color-mix(in srgb,var(--acc) 60%,var(--line))}
-.sub-summary .icon {grid-column:2;grid-row:1/3;color:var(--muted);width:16px}
-.sub-stat {display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap;color:var(--muted)}
-.sub-stat small {font-size:11px;margin-left:auto}
-.sub-stat span:first-child {color:var(--primary)}
-.sub-stat .dot {margin-right:7px;vertical-align:1px}
-.sub-stat b {font-weight:650;font-size:14px}
-.sub-names {color:var(--muted);font-size:12px}
+.sub-columns,.sub-summary [data-format] {
+  display:grid;grid-template-columns:minmax(0,1fr) 48px 44px 14px;align-items:center;text-align:center;
+  gap:5px;border:0;width:100%;padding:10px 12px;border-radius:0;
+}
+.sub-columns {font-size:12px;color:var(--muted);background:var(--soft);padding-block:7px}
+.sub-summary [data-format]+[data-format] {border-top:1px solid var(--line)}
+.sub-summary [data-format] b {color:var(--primary)}
+.sub-summary [data-format] .icon {width:14px;color:var(--muted)}
+.sub-summary [data-format]:focus-visible {outline-offset:-3px}
+.sub-columns span:first-child,.sub-summary [data-format] span:first-child {text-align:left}
+.sub-summary [data-format][data-selected=true],.sub-combine {
+  background:color-mix(in srgb,var(--acc) 7%,var(--surface));color:var(--primary);
+}
+.sub-combine {font-size:13px;border-radius:9px;padding:10px 12px}
+.sub-combine strong {margin-right:8px}
+.sub-card [data-share-hint] {margin-top:-10px}
+.sub-card[data-composition=mixed] .sub-mode {color:var(--primary);background:color-mix(in srgb,var(--acc) 11%,var(--surface))}
+.sub-card[data-composition=external] .sub-mode {color:var(--blue);background:color-mix(in srgb,var(--blue) 11%,var(--surface))}
+.sub-card[data-composition=external] .sub-heading .badge {color:var(--blue)}
 .sub-share {display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px}
 .sub-share select {width:100%;padding-inline:8px}
 .sub-share button.pri {padding-inline:12px}
@@ -58,7 +68,7 @@
 .sub-qr {align-items:center;text-align:center}
 .sub-qr img {max-width:100%;height:auto;aspect-ratio:1;background:#fff;padding:8px;border-radius:8px}
 .sub-preview pre {max-height:55svh;font-size:12px}
-dialog:has(.sub-preview) {width:min(760px,94vw)}
+dialog:has(.sub-preview,.sub-details) {width:min(760px,94vw)}
 .sub-node-list {overflow-wrap:anywhere}
 .sub-node-list h3 {font-size:14px;padding-bottom:8px}
 .sub-node-list>div {border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px;padding-block:10px}
@@ -105,8 +115,7 @@ fieldset.sub-switch {padding:0;margin:0;border:0;display:grid;grid-template-colu
   .sub-foot .icon,.sub-share .pri .icon {display:none}
   .sub-share {gap:5px}
   .sub-share button.pri {padding-inline:7px}
-  .sub-summary {padding:10px}
-  .sub-stat {gap:7px}
+  .sub-columns,.sub-summary [data-format] {padding-inline:8px;font-size:12px;grid-template-columns:minmax(0,1fr) 39px 34px 14px}
 }
 @media(max-width:600px) {
   .sub-center {gap:14px}
@@ -115,7 +124,9 @@ fieldset.sub-switch {padding:0;margin:0;border:0;display:grid;grid-template-colu
   .sub-tools .sub-base:only-child {flex:initial;width:100%}
   .sub-tools .pri {margin-left:auto}
   .sub-warning {padding:10px;gap:7px;font-size:12px}
-  dialog:has(.sub-switch,.sub-preview,.sub-qr,.sub-node-list) {padding:17px}
+  dialog:has(.sub-switch,.sub-preview,.sub-qr,.sub-node-list,.sub-details) {padding:17px}
+  .sub-details .between select,.sub-details .between .row {width:100%}
+  .sub-details .between .row button {flex:auto;padding-inline:8px}
   dialog:has(.sub-switch) form>.end {bottom:-17px}
   .sub-fields {grid-template-columns:minmax(0,1fr)}
   .sub-switch label {padding:8px}

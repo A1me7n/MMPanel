@@ -32,7 +32,7 @@ function previewList(data) {
       <div><strong>${esc(n.name)}</strong><small>${esc(n.address.includes(':')?'['+n.address+']':n.address)}:${n.port}</small></div>
       <small>${esc([n.protocol,n.transport,n.security].filter(Boolean).join(' · ').toUpperCase())}</small>
     </li>`).join('')}</ul>
-    <p class="muted">请在 2 分钟内确认。导入后可在「我的订阅」整组跟随或按条勾选，使用 V2Ray 格式。</p>`
+    <p class="muted">请在 2 分钟内确认。导入后可在「我的订阅」整组跟随或按条勾选，与自建节点共用一条自动识别客户端的链接。</p>`
 }
 
 // The URL stays in a masked input and the POST/PUT body. It is never used as

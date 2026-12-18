@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -332,7 +333,7 @@ func (a *API) hSubShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	link := base + "/sub/" + url.PathEscape(s.Token)
-	if f := r.URL.Query().Get("format"); f != "" && f != "auto" {
+	if f := strings.ToLower(r.URL.Query().Get("format")); f != "" && f != "auto" {
 		if !validSubFormat(f) {
 			writeErr(w, 400, "订阅格式无效")
 			return
@@ -352,15 +353,20 @@ func (a *API) hSubShare(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(png)
 }
 
+var singBoxClient = regexp.MustCompile(`\b(sfa|sfi|sfm)\b|sing[-_ ]?box`)
+
 func sniffFormat(r *http.Request) string {
 	if f := strings.ToLower(r.URL.Query().Get("format")); f != "" && f != "auto" {
 		return f
 	}
 	ua := strings.ToLower(r.Header.Get("User-Agent"))
 	switch {
-	case strings.Contains(ua, "sing-box"):
+	case strings.Contains(ua, "v2rayn"):
+		// Some versions also advertise their bundled core.
+		return "v2ray"
+	case singBoxClient.MatchString(ua):
 		return "singbox"
-	case strings.Contains(ua, "clash"), strings.Contains(ua, "mihomo"), strings.Contains(ua, "stash"), strings.Contains(ua, "meta"):
+	case strings.Contains(ua, "clash"), strings.Contains(ua, "mihomo"), strings.Contains(ua, "stash"):
 		return "clash"
 	case strings.Contains(ua, "surge"):
 		return "surge"
@@ -388,14 +394,14 @@ func (a *API) renderSub(entries []sub.Entry, name, format string, templateID int
 	return sub.Render(entries, name, format)
 }
 
-func (a *API) writeSub(w http.ResponseWriter, r *http.Request, entries []sub.Entry, name string, used, limit, expire, templateID int64) {
+func (a *API) writeSub(w http.ResponseWriter, format string, entries []sub.Entry, name string, used, limit, expire, templateID int64) {
 	upd := ""
 	if expire > 0 {
 		upd = fmt.Sprintf("; expire=%d", expire)
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Subscription-Userinfo", fmt.Sprintf("upload=0; download=%d; total=%d%s", used, limit, upd))
-	body, ct := a.renderSub(entries, name, sniffFormat(r), templateID)
+	body, ct := a.renderSub(entries, name, format, templateID)
 	w.Header().Set("Content-Type", ct)
 	_, _ = w.Write(body)
 }
@@ -409,7 +415,12 @@ func (a *API) hSub(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "subscription expired", 403)
 		return
 	}
-	p, err := a.publishSub(s, sniffFormat(r))
+	format := sniffFormat(r)
+	if !validSubFormat(format) {
+		http.Error(w, "unsupported subscription format", 400)
+		return
+	}
+	p, err := a.publishSub(s, format)
 	if err != nil {
 		http.Error(w, "subscription unavailable", 500)
 		return
@@ -418,11 +429,18 @@ func (a *API) hSub(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "quota exceeded", 403)
 		return
 	}
-	if s.ImportsOnly && sniffFormat(r) != "v2ray" {
-		http.Error(w, "external links require format=v2ray", http.StatusUnprocessableEntity)
+	if p.noCompatibleEntries(s, format) {
+		http.Error(w, "no compatible nodes for this format; try ?format=v2ray", http.StatusUnprocessableEntity)
 		return
 	}
-	a.writeSub(w, r, p.Entries, s.Name, p.Used, s.TrafficLimit, s.ExpireAt, s.TemplateID)
+	a.writeSub(w, format, p.Entries, s.Name, p.Used, s.TrafficLimit, s.ExpireAt, s.TemplateID)
+}
+
+// Do not replace a client's working list with a direct-only configuration
+// when conversion could not represent any of its selected nodes.
+func (p publication) noCompatibleEntries(s *store.Subscription, format string) bool {
+	hasExternal := s.ImportsOnly || (s.SourceIDs != "" && s.SourceIDs != "[]") || (s.ImportIDs != "" && s.ImportIDs != "[]")
+	return len(p.Entries) == 0 && (p.unsupported > 0 || format != "v2ray" && hasExternal)
 }
 
 func (a *API) hPreviewSub(w http.ResponseWriter, r *http.Request) {
@@ -430,7 +448,7 @@ func (a *API) hPreviewSub(w http.ResponseWriter, r *http.Request) {
 	if s == nil {
 		return
 	}
-	format := r.URL.Query().Get("format")
+	format := strings.ToLower(r.URL.Query().Get("format"))
 	if format == "" || format == "auto" {
 		format = "clash"
 	}
@@ -438,13 +456,16 @@ func (a *API) hPreviewSub(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "订阅格式无效")
 		return
 	}
-	p, err := a.publishSub(s, format)
+	all, err := a.collectSubscription(s)
 	if err != nil {
 		writeErr(w, 500, "读取节点失败")
 		return
 	}
+	p := all.forFormat(format)
 	resp := map[string]any{"ok": true, "format": format, "nodes": p.Nodes, "used": p.Used}
-	if r.URL.Query().Get("nodes_only") != "1" && (!s.ImportsOnly || format == "v2ray") {
+	if r.URL.Query().Get("nodes_only") == "1" {
+		resp["formats"] = all.counts(format, p)
+	} else if !p.noCompatibleEntries(s, format) {
 		content, _ := a.renderSub(p.Entries, s.Name, format, s.TemplateID)
 		resp["content"] = string(content)
 	}

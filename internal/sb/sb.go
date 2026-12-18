@@ -46,7 +46,7 @@ func BuildConfig(specs []xray.InboundSpec) map[string]any {
 
 func certPath(certName string) (string, string) {
 	if certName == "" {
-		return "/usr/local/etc/xray/cert.crt", "/usr/local/etc/xray/cert.key"
+		return xray.DefaultCertPath, xray.DefaultKeyPath
 	}
 	return "/usr/local/etc/xray/certs/" + certName + ".crt", "/usr/local/etc/xray/certs/" + certName + ".key"
 }

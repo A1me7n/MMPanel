@@ -15,35 +15,66 @@ type Entry struct {
 	Addr        string           `json:"addr"`
 	Label       string           `json:"label"`
 	OriginalURI string           `json:"-"`
+	imported    *Imported
+}
+
+// Entry keeps imported credentials private. Only the subscription renderer
+// needs access to them, never an API node list or a deployment plan.
+func (in Imported) Entry(label string) Entry {
+	if label == "" {
+		label = in.Name
+	}
+	return Entry{
+		Spec: xray.InboundSpec{Name: label, Protocol: in.Protocol, Port: in.Port, Transport: in.Transport, Security: in.Security},
+		Addr: in.Address, Label: label, OriginalURI: in.Link(label), imported: &in,
+	}
 }
 
 // Supports reports whether the selected renderer can emit a proxy for e.
 func Supports(e Entry, format string) bool {
-	if e.OriginalURI != "" {
-		return format == "v2ray"
-	}
+	return UnsupportedReason(e, format) == ""
+}
+
+// UnsupportedReason and the actual renderers use the same conversion. Never
+// replace an unsupported protocol, transport or TLS policy with a default.
+func UnsupportedReason(e Entry, format string) string {
+	format = strings.ToLower(format)
 	switch format {
 	case "clash", "mihomo", "clash-meta", "stash", "yaml":
-		return xray.ClashProxy(e.Spec, e.Addr, e.Label) != nil || sb.ClashProxy(e.Spec, e.Addr, e.Label) != nil
+		_, why := structured(e, false)
+		return why
 	case "singbox", "sing-box":
-		return xray.SingBoxOutbound(e.Spec, e.Addr, e.Label) != nil || sb.SingBoxOutbound(e.Spec, e.Addr, e.Label) != nil
+		_, why := structured(e, true)
+		return why
+	}
+	if e.OriginalURI != "" {
+		if format == "v2ray" && validImportText(e.OriginalURI) {
+			return ""
+		}
+		return "此格式暂不支持外部节点，请选 V2Ray、Mihomo 或 sing-box"
+	}
+	const incomplete = "所选格式无法完整导出此节点"
+	switch format {
 	case "surge", "loon", "qx", "quantumultx":
 		// Dropping XHTTP parameters or the REALITY key produces a different,
 		// unusable transport, even when the protocol name is supported.
 		if e.Spec.Transport == "xhttp" || (e.Spec.Security == "reality" && (format == "qx" || format == "quantumultx")) {
-			return false
+			return incomplete
 		}
 		if format == "surge" && e.Spec.Flow != "" {
-			return false
+			return incomplete
 		}
 		switch e.Spec.Protocol {
 		case "vless", "vmess", "shadowsocks", "trojan":
-			return true
+			return ""
 		}
-		return false
+		return incomplete
 	default:
-		return xray.ShareLink(e.Spec, e.Addr, e.Label) != "" || sb.ShareLink(e.Spec, e.Addr, e.Label) != ""
+		if xray.ShareLink(e.Spec, e.Addr, e.Label) != "" || sb.ShareLink(e.Spec, e.Addr, e.Label) != "" {
+			return ""
+		}
 	}
+	return incomplete
 }
 
 // Clash 生成 Clash(mihomo) 订阅 YAML
@@ -60,19 +91,18 @@ func ClashDoc(entries []Entry, subName string) map[string]any {
 	var proxies []any
 	var names []string
 	for _, e := range entries {
-		p := xray.ClashProxy(e.Spec, e.Addr, e.Label)
-		if p == nil {
-			p = sb.ClashProxy(e.Spec, e.Addr, e.Label)
-		}
+		p, _ := structured(e, false)
 		if p == nil {
 			continue
 		}
 		proxies = append(proxies, p)
-		names = append(names, e.Label)
+		names = append(names, p["name"].(string))
 	}
 	if len(proxies) == 0 {
+		// Mihomo already defines DIRECT. Defining it as another outbound
+		// rejects the entire document when all nodes were filtered out.
 		names = []string{"DIRECT"}
-		proxies = []any{map[string]any{"name": "DIRECT", "type": "direct"}}
+		proxies = []any{}
 	}
 	sel := []any{"♻️ 自动选择"}
 	for _, n := range names {
@@ -127,8 +157,12 @@ func V2Ray(entries []Entry) []byte {
 	var lines []string
 	for _, e := range entries {
 		if e.OriginalURI != "" {
-			if validImportText(e.OriginalURI) {
-				lines = append(lines, e.OriginalURI)
+			link := e.OriginalURI
+			if e.imported != nil {
+				link = e.imported.Link(e.Label)
+			}
+			if validImportText(link) {
+				lines = append(lines, link)
 			}
 			continue
 		}
@@ -147,23 +181,31 @@ func V2Ray(entries []Entry) []byte {
 func SingBox(entries []Entry, subName string) []byte {
 	var outs []any
 	var endpoints []any
+	var tags []string
+	imported := false
 	final := "direct"
 	for _, e := range entries {
-		o := xray.SingBoxOutbound(e.Spec, e.Addr, e.Label)
-		if o == nil {
-			o = sb.SingBoxOutbound(e.Spec, e.Addr, e.Label)
-		}
+		o, _ := structured(e, true)
 		if o == nil {
 			continue
 		}
-		if len(outs)+len(endpoints) == 0 {
-			final = e.Label
-		}
+		tags = append(tags, o["tag"].(string))
+		imported = imported || e.OriginalURI != ""
 		if e.Spec.Protocol == "wireguard" {
 			endpoints = append(endpoints, o)
 		} else {
 			outs = append(outs, o)
 		}
+	}
+	if len(tags) > 0 {
+		final = tags[0]
+	}
+	// Keep managed-only feeds compatible with existing outbound consumers.
+	// For a merged feed, allow capable clients to select any exported node
+	// without enabling a listening control API on the client.
+	if imported && len(tags) > 1 {
+		final = "🚀 节点选择"
+		outs = append(outs, map[string]any{"type": "selector", "tag": final, "outbounds": tags, "default": tags[0]})
 	}
 	outs = append(outs, map[string]any{"type": "direct", "tag": "direct"})
 	doc := map[string]any{

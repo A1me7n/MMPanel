@@ -26,13 +26,13 @@ export function importedGroup(all, visible, source, expand) {
       <summary>订阅源 · ${visible.length===all.length?'共 '+all.length:'匹配 '+visible.length} 个外部节点</summary>
       ${rows}
     </details>
-    <footer><a href="#/subs">我的订阅 ${icon('next')}</a> 整组跟随或按条勾选 · 仅 V2Ray 格式</footer>
+    <footer><a href="#/subs">我的订阅 ${icon('next')}</a> 整组跟随或按条勾选，可与自建节点合并</footer>
   </article>`
   return `<article class="nd-group nd-external">
     <header class="between">
       <div class="node-head"><span class="badge teal">${icon('subs')}</span>
         <div><div class="row"><strong class="node-name">外部节点</strong><span class="tag nd-chip">仅订阅</span></div>
-          <p class="muted">在「我的订阅」中手动勾选，使用 V2Ray 格式。不会下发到 VPS。</p>
+          <p class="muted">在「我的订阅」中勾选后可与自建节点共用一条链接。不会下发到 VPS。</p>
         </div>
       </div>
       <a href="#/subs">我的订阅 ${icon('next')}</a>
@@ -53,7 +53,7 @@ export function importEditor(refresh, item) {
       <p class="muted">粘贴后由主控解析，不会请求节点地址。支持 VLESS、VMess、Trojan、SS、Hysteria / Hysteria2、TUIC、AnyTLS、SOCKS 和 WireGuard。</p>
       <div data-detected aria-live="polite" hidden></div>
       <label>节点名称<input name="name" maxlength="128" autocomplete="off" value="${esc(item?.name)}" placeholder="默认使用链接中的名称"></label>
-      <p class="nd-notice">${edit ? '保存后，已勾选此节点的订阅会立即更新。' : '导入后请到「我的订阅」手动勾选此节点，并选择 V2Ray 格式。'}分享链接含客户端凭据，请妥善保管。导入不会创建服务端配置或更改 VPS。</p>
+      <p class="nd-notice">${edit ? '保存后，已勾选此节点的订阅会立即更新。' : '导入后请到「我的订阅」勾选此节点，按客户端格式核对可导出项。'}分享链接含客户端凭据，请妥善保管。导入不会创建服务端配置或更改 VPS。</p>
     </div>`, async ({link,name}) => {
       link = link.trim()
       if ((!edit || link) && (!link || link !== verified)) throw Error('请先等待链接识别成功')
@@ -61,7 +61,7 @@ export function importEditor(refresh, item) {
       if (link) body.link=link
       await api(path+(edit?'/'+item.id:''), { method:edit?'PUT':'POST', body })
       input.value=''
-      toast(edit ? '外部节点已更新' : '已导入，请在我的订阅中勾选并使用 V2Ray 格式')
+      toast(edit ? '外部节点已更新' : '已导入，请在我的订阅中勾选该节点')
       await refresh()
     }, edit ? '保存修改' : '确认导入')
   const form = box.querySelector('form')

@@ -163,6 +163,7 @@ func (a *API) hDeployUser(w http.ResponseWriter, r *http.Request) {
 // userConfig 生成该用户在各入站上的配置（含其凭据）
 func (a *API) userEntries(u *store.User) ([]sub.Entry, error) {
 	ids, _ := a.st.UserInbounds(u.ID)
+	labels := newSubscriptionLabels()
 	var out []sub.Entry
 	for _, iid := range ids {
 		in, err := a.st.GetInbound(iid)
@@ -178,7 +179,7 @@ func (a *API) userEntries(u *store.User) ([]sub.Entry, error) {
 		sp.Password = u.Password
 		sp.Clients = nil
 
-		out = append(out, sub.Entry{Spec: sp, Addr: addr, Label: in.Name})
+		out = append(out, sub.Entry{Spec: sp, Addr: addr, Label: labels.unique(in.Name)})
 	}
 	return out, nil
 }
@@ -202,12 +203,17 @@ func (a *API) hUserSub(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "quota exceeded", 403)
 		return
 	}
+	format := sniffFormat(r)
+	if !validSubFormat(format) {
+		http.Error(w, "unsupported subscription format", 400)
+		return
+	}
 	entries, err := a.userEntries(u)
 	if err != nil {
 		http.Error(w, "subscription unavailable", 500)
 		return
 	}
-	a.writeSub(w, r, entries, u.Name, u.Used, u.TrafficLimit, u.ExpireAt, 0)
+	a.writeSub(w, format, entries, u.Name, u.Used, u.TrafficLimit, u.ExpireAt, 0)
 }
 
 // enforceUsers 到期/超额的自动停用，并下发变更

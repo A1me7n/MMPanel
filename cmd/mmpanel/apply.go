@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"mmpanel/internal/api"
+	"mmpanel/internal/xray"
 )
 
 const managedCertDir = "/usr/local/etc/xray/certs"
@@ -197,6 +200,9 @@ func (c coreConfig) validate(batch *fileBatch, certs map[string]string, run runC
 		if errors.Is(err, exec.ErrNotFound) {
 			return nil, errors.New("未安装 " + c.name)
 		}
+		if missingLocalTLS(c.name, cfg, os.Stat) {
+			return nil, errors.New(c.name + api.MissingLocalTLS)
+		}
 		return nil, errors.New(c.name + " 配置校验失败")
 	}
 	var tags []string
@@ -210,6 +216,21 @@ func (c coreConfig) validate(batch *fileBatch, certs map[string]string, run runC
 		}
 	}
 	return tags, nil
+}
+
+// Only consult fixed default locations on an actual preflight failure.
+// Never stat arbitrary paths from a request, read key material or infer
+// absence from permission errors.
+func missingLocalTLS(core string, cfg map[string]any, stat func(string) (os.FileInfo, error)) bool {
+	if len(api.LocalTLSListeners(core, cfg)) == 0 {
+		return false
+	}
+	for _, path := range []string{xray.DefaultCertPath, xray.DefaultKeyPath} {
+		if _, err := stat(path); errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
 }
 
 func deployCores(configs []coreConfig, files []agentFile, certDir string, run runCommand) error {

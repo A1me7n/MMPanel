@@ -2,11 +2,18 @@ import { formDialog, modal } from './ui.js'
 import { sourceAction, sourceHeading } from './sources.js'
 
 const endpoint = '/api/subscriptions'
-const formats = [
-  ['', '自动识别'], ['clash', 'Clash / Mihomo'], ['v2ray', 'V2Ray'],
-  ['singbox', 'sing-box'], ['surge', 'Surge'], ['loon', 'Loon'], ['qx', 'Quantumult X'],
-]
-const formatOptions = formats.map(([key, label]) => `<option value="${key}">${label}</option>`).join('')
+const mainFormats = [['clash', 'Clash / Mihomo'], ['singbox', 'sing-box'], ['v2ray', 'V2Ray']]
+const formats = [['', '自动识别'], ...mainFormats, ['surge', 'Surge'], ['loon', 'Loon'], ['qx', 'Quantumult X']]
+const labels = new Map(formats)
+function composition(item) {
+  if (item.imports_only) return 'external'
+  return scopeIDs(item,'import_ids').length || scopeIDs(item,'source_ids').length ? 'mixed' : 'managed'
+}
+const sourceLabels = {mixed:'自建 + 外部',managed:'仅自建',external:'仅外部'}
+function formatOptions(item, auto=false) {
+  const available = composition(item)==='managed' ? formats : formats.slice(0,mainFormats.length+1)
+  return available.slice(auto?0:1).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')
+}
 const qrIcon = `<svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 13v4h3v4M21 13v4h-4M13 21h1M21 20v2"/></svg>`
 const copyIcon = `<svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></svg>`
 
@@ -131,14 +138,15 @@ function editSubscription(item, ctx) {
         ${choices.map(t => `<option value="${t.id}" ${item.template_id === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}
       </select></label>
     </div>
+    <p class="sub-combine" data-combine aria-live="polite"></p>
     <fieldset class="sub-switch" data-managed>
-      <legend>托管节点发布版本</legend>
+      <legend>自建节点发布版本</legend>
       <label><input type="radio" name="source" value="live" ${deployed ? 'checked' : ''}>已部署版</label>
       <label><input type="radio" name="source" value="draft" ${deployed ? '' : 'checked'}>当前草稿</label>
       <p data-explain></p>
     </fieldset>
     <fieldset class="sub-switch sub-scope">
-      <legend>托管节点范围</legend>
+      <legend>自建节点范围</legend>
       <label><input type="radio" name="scope" value="all" ${ids.length || importsOnly ? '' : 'checked'}>动态全部</label>
       <label><input type="radio" name="scope" value="fixed" ${ids.length ? 'checked' : ''}>手动选择</label>
       ${hasImports ? `<label><input type="radio" name="scope" value="none" ${importsOnly ? 'checked' : ''}>仅外部节点</label>` : ''}
@@ -146,8 +154,8 @@ function editSubscription(item, ctx) {
     </fieldset>
     <div data-picker></div>
     ${hasImports ? `<section class="sub-imports">
-      <strong>外部节点 · 使用 V2Ray 格式</strong>
-      <p class="muted">勾选的外部节点立即生效，不计入 VPS 流量。其他输出格式仅提供托管节点。</p>
+      <strong>外部节点</strong>
+      <p class="muted">勾选后与上方选择的自建节点合并到同一条订阅。外部节点的变化立即生效，不计入 VPS 流量。</p>
       ${sourceChoices.size ? `<div class="src-follow">
         <strong>整组跟随订阅源</strong>
         <p class="muted">自动加入该来源以后新增的节点。取消整组跟随后，可在下方选择单条。</p>
@@ -203,11 +211,13 @@ function editSubscription(item, ctx) {
     const scope = form.elements.scope.value
     picker.hidden = scope !== 'fixed'
     form.querySelector('[data-managed]').hidden = scope === 'none'
-    form.querySelector('[data-template]').hidden = scope === 'none'
+    const mode = scope==='none' ? 'external' : followed.size || external.size ? 'mixed' : 'managed'
+    form.querySelector('[data-combine]').innerHTML = `<strong>${sourceLabels[mode]}</strong>
+      ${mode==='managed' && hasImports?'下方勾选订阅源或单条外部节点即可合并。':'保存后共用一条链接，按客户端自动选择格式。'}`
     form.querySelector('[data-scope]').textContent = {
-      all:'自动包含全部启用的托管节点，以后新增的托管节点也会加入。',
-      fixed:'仅包含勾选的托管节点，全选后也不会自动加入新节点。',
-      none:'不包含托管节点。可整组跟随订阅源或手动选择外部节点。',
+      all:'自动包含全部启用的自建节点，以后新增的自建节点也会加入。',
+      fixed:'仅包含勾选的自建节点，全选后也不会自动加入新节点。',
+      none:'不包含自建节点。可整组跟随订阅源或手动选择外部节点。',
     }[scope]
   }
   form.onchange = update
@@ -276,7 +286,7 @@ function share(item, format, qr, ctx) {
   const suffix=params.size ? '?' + params : ''
   if (qr) {
     const box = modal(item.name + ' · 订阅二维码', `<div class="stack sub-qr">
-      <span>${formats.find(([id]) => id === format)[1]}</span>
+      <span>${labels.get(format)}</span>
       ${warning ? `<p class="sub-warning">${esc(warning)}</p>` : ''}
       <img alt="订阅链接二维码" width="232" height="232" referrerpolicy="no-referrer">
       <p class="muted">由当前主控生成。二维码含访问凭据，请勿分享或公开截图。</p>
@@ -314,7 +324,7 @@ function nodeList(nodes, { serverNames, sources=[], esc }) {
     const group = nodes.filter(n => n.included === included)
     if (!group.length) return ''
     return `<section class="sub-node-list">
-      <h3>${included ? '已包含' : '暂未发布'} · ${group.length}</h3>
+      <h3>${included ? '可导出' : '已跳过'} · ${group.length}</h3>
       ${group.map(n => `<div>
         <div><b>${esc(n.name || '节点 #' + n.id)}</b>
           <small>${esc([n.imported ? sourceNames.get(n.source_id) || '外部节点' : serverNames.get(n.server_id), n.protocol, n.port].filter(Boolean).join(' · '))}</small></div>
@@ -327,24 +337,29 @@ function nodeList(nodes, { serverNames, sources=[], esc }) {
 function preview(item, format, { api, copyText }) {
   const box = modal(item.name + ' · 配置预览', `<div class="stack sub-preview">
     <div class="between">
-      <select aria-label="预览格式">${formats.slice(1).filter(([k]) => !item.imports_only || k==='v2ray').map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
+      <select aria-label="预览格式">${formatOptions(item)}</select>
       <button data-copy disabled>${copyIcon}复制内容</button>
     </div>
-    <p class="muted">${format ? '' : '自动识别由客户端决定，这里默认预览 Clash。'}配置中含节点凭据，请勿公开。</p>
+    <p class="muted">可切换预览格式，不会改变订阅链接。配置中含节点凭据，请勿公开。</p>
+    <p data-preview-count class="muted"></p>
     <pre tabindex="0" aria-live="polite"></pre>
   </div>`)
   const select = box.querySelector('select')
   const copy = box.querySelector('[data-copy]')
   const content = box.querySelector('pre')
+  const count = box.querySelector('[data-preview-count]')
   select.value = format || 'clash'
   let request = 0
   async function load() {
     const current = ++request
     copy.disabled = true
+    count.textContent = ''
     content.textContent = '正在读取配置…'
     try {
       const data = await api(endpoint + '/' + item.id + '/preview?format=' + select.value)
       if (current !== request || !box.open || !content.isConnected) return
+      const included=(data.nodes || []).filter(n=>n.included).length
+      count.textContent=`可导出 ${included} 个 · 跳过 ${(data.nodes || []).length-included} 个`
       content.textContent = data.content || '当前格式没有可用内容'
       copy.disabled = !data.content
     } catch (e) {
@@ -357,6 +372,47 @@ function preview(item, format, { api, copyText }) {
   }
   box.addEventListener('close', () => { request++; content.remove() }, { once:true })
   select.onchange = () => { copy.innerHTML = copyIcon + '复制内容'; load() }
+  load()
+}
+
+// Inspect a format without changing the link selected on the underlying card.
+function nodeDetails(item, format, ctx, read) {
+  const box = modal(item.name + ' · 节点明细', `<div class="stack sub-details">
+    <div class="between">
+      <select aria-label="明细格式" data-reason-format>${formatOptions(item)}</select>
+      <div class="row">
+        <button data-format-preview>配置预览</button>
+        <button data-format-copy class="pri">${copyIcon}复制此格式链接</button>
+      </div>
+    </div>
+    <p class="muted">这里只核对当前格式。复制此格式链接会固定输出格式，自动识别链接仍可从订阅卡片复制。</p>
+    <div class="stack" data-node-list aria-live="polite"></div>
+  </div>`)
+  const select = box.querySelector('[data-reason-format]')
+  const list = box.querySelector('[data-node-list]')
+  const copy = box.querySelector('[data-format-copy]')
+  const config = box.querySelector('[data-format-preview]')
+  select.value = format
+  let seq=0
+  async function load() {
+    const current=++seq
+    copy.disabled = config.disabled = true
+    list.textContent = '正在核对节点…'
+    try {
+      const data = await read(select.value)
+      if (seq!==current || !box.open || !list.isConnected) return
+      const nodes = data.nodes || []
+      list.innerHTML = nodeList(nodes,ctx)
+      copy.disabled = config.disabled = false
+    } catch {
+      if (seq!==current || !box.open || !list.isConnected) return
+      list.innerHTML = '<button>读取失败，点击重试</button>'
+      list.querySelector('button').onclick = load
+    }
+  }
+  select.onchange = load
+  copy.onclick = () => share(item,select.value,false,ctx)
+  config.onclick = () => preview(item,select.value,ctx)
   load()
 }
 
@@ -378,23 +434,29 @@ function subscriptionCard(item, ctx) {
   const fixed = scopeIDs(item).length > 0
   const external = scopeIDs(item, 'import_ids').length
   const followed = scopeIDs(item, 'source_ids').length
-  const scope = item.imports_only ? '仅外部节点' : (fixed ? '手动选择' : '动态全部') + ' · ' + (item.deployed_only ? '已部署版' : '当前草稿')
+  const mode = composition(item)
+  const scope = [item.imports_only ? '' : (fixed ? '自建单选' : '动态全部') + ' · ' + (item.deployed_only ? '已部署版' : '当前草稿'),
+    followed ? '跟随 '+followed+' 组' : '',external ? '外部单选 '+external : ''].filter(Boolean).join(' · ')
   const expired = item.expire_at && item.expire_at * 1000 < Date.now()
-  return `<article class="card sub-card" data-id="${item.id}" data-version="${item.deployed_only ? 'live' : 'draft'}">
+  return `<article class="card sub-card" data-id="${item.id}" data-version="${item.deployed_only ? 'live' : 'draft'}" data-composition="${mode}">
     <div class="sub-heading">
       <span class="badge">${icon('subs')}</span>
-      <div><h2>${esc(item.name)}</h2><small>${scope}${followed ? ' · 跟随 '+followed+' 组':''}${external ? ' · 单选 ' + external : ''}</small></div>
+      <div><div class="row"><h2>${esc(item.name)}</h2><span class="tag sub-mode">${sourceLabels[mode]}</span></div><small>${scope}</small></div>
       <button data-op="edit" class="plain">${icon('edit')}编辑</button>
     </div>
     ${ctx.legacyLinks?.has(item.id)?'<p class="warn">此订阅使用旧版短令牌。建议轮换链接并更新设备。</p>':''}
     ${item.expire_at && !expired ? `<small>${icon('clock')} 链接到期 · ${esc(new Date(item.expire_at*1000).toLocaleString('zh-CN'))}</small>` : ''}
     <p class="warn" data-limit ${expired ? '' : 'hidden'}>链接已到期，编辑订阅可修改有效期。</p>
-    <button class="sub-summary" data-op="nodes" disabled>正在核对节点…</button>
+    <div class="sub-summary">
+      <div class="sub-columns"><span>格式与明细</span><span>可导出</span><span>跳过</span></div>
+      <div data-formats aria-live="polite" class="muted">正在核对节点…</div>
+    </div>
     <div class="sub-share">
-      <select aria-label="订阅格式">${item.imports_only ? '<option value="v2ray">V2Ray</option>' : formatOptions}</select>
+      <select aria-label="订阅格式">${formatOptions(item,true)}</select>
       <button data-op="copy" class="pri">${copyIcon}复制链接</button>
       <button data-op="qr" aria-label="订阅二维码" title="订阅二维码">${qrIcon}</button>
     </div>
+    <small data-share-hint></small>
     <div class="sub-foot">
       <button data-op="preview">${icon('templates')}配置预览</button>
       <button data-op="rotate">${icon('refresh')}轮换链接</button>
@@ -404,54 +466,74 @@ function subscriptionCard(item, ctx) {
 }
 
 function wireCard(card, item, ctx) {
-  const { api, esc, icon } = ctx
-  const format = card.querySelector('select')
-  if (scopeIDs(item,'import_ids').length || scopeIDs(item,'source_ids').length) format.value='v2ray'
-  const summary = card.querySelector('[data-op=nodes]')
-  let nodes
+  const { api, icon } = ctx
+  const format = card.querySelector('.sub-share select')
+  const hint = card.querySelector('[data-share-hint]')
+  const summary = card.querySelector('[data-formats]')
+  const stats = new Map()
+  const cache = new Map()
   let request = 0
-  async function update() {
-    const current = ++request
-    summary.disabled = true
-    try {
-      const type = format.value || 'clash'
-      const result = await api(`${endpoint}/${item.id}/preview?format=${type}&nodes_only=1`)
-      if (request !== current || !card.isConnected) return
-      nodes = result.nodes || []
+  function read(type) {
+    const existing = cache.get(type)
+    if (existing && existing.until > Date.now()) return existing.value
+    const value = api(`${endpoint}/${item.id}/preview?format=${type}&nodes_only=1`).then(result => {
       if (item.traffic_limit && result.used >= item.traffic_limit) {
         const limit = card.querySelector('[data-limit]')
         limit.hidden = false
         limit.textContent = '原有流量已用尽，请在编辑中检查限制。'
       }
-      const published = nodes.filter(n => n.included)
-      const count = published.length
-      const pending = nodes.length - count
-      const names = published.slice(0, 3).map(n => n.name).join('、')
-      summary.innerHTML = `<span class="sub-stat">
-        <span><i class="dot"></i>已包含 <b>${count}</b></span>
-        <span class="${pending ? 'sub-caution' : ''}">暂未发布 <b>${pending}</b></span>
-        ${format.value ? '' : '<small>以 Clash 为例</small>'}
-      </span>
-      <span class="sub-names">${count ? esc(names) + (count > 3 ? ' 等' : '') : '暂无可用节点'}</span>
-      ${icon('next')}`
+      // One response provides all three totals. Detailed reasons are fetched
+      // only when requested and are never read from a public bearer URL.
+      for (const [key,counts] of Object.entries(result.formats || {})) stats.set(key,counts)
+      const nodes = result.nodes || []
+      const included = nodes.filter(n=>n.included).length
+      stats.set(type, {included, skipped:nodes.length-included})
+      return result
+    }).catch(error => { cache.delete(type); throw error })
+    cache.set(type,{value,until:Date.now()+30000})
+    return value
+  }
+  function paint() {
+    const type = format.value
+    const rows = mainFormats.slice()
+    if (type && !rows.some(([key])=>key===type)) rows.push([type,labels.get(type)])
+    summary.innerHTML = rows.map(([key,label]) => {
+      const counts=stats.get(key)
+      return `<button data-op="nodes" data-format="${key}" data-selected="${key===type}"
+        aria-label="${label} · ${counts ? '可导出 '+counts.included+' 个，跳过 '+counts.skipped+' 个' : '查看明细'}">
+        <span>${label}</span>
+        <b>${counts?.included ?? '—'}</b>
+        <span class="${counts?.skipped?'sub-caution':''}">${counts?.skipped ?? '—'}</span>${icon('next')}
+      </button>`
+    }).join('')
+    const selected=stats.get(type)
+    hint.textContent = !type ? '同一链接按客户端自动选择格式，点击上方格式查看明细。'
+      : selected?.included===0 ? '此格式暂无可用节点，点击上方格式查看原因。'
+      : '复制和扫码将固定为 '+labels.get(type)+' 格式。'
+  }
+  async function update() {
+    const current = ++request
+    const type = format.value || 'clash'
+    if (stats.size) paint()
+    if (stats.has(type)) return
+    try {
+      await read(type)
+      if (current === request && card.isConnected) paint()
     } catch {
-      if (request !== current) return
-      nodes = null
-      summary.textContent = '节点状态读取失败，点击重试'
-    } finally {
-      if (request === current) summary.disabled = false
+      if (current === request) summary.innerHTML='<button data-op="retry">节点统计读取失败，点击重试</button>'
     }
   }
   format.onchange = update
   card.onclick = event => {
-    const op = event.target.closest('[data-op]')?.dataset.op
-    if (op === 'nodes') {
-      if (!nodes) return update()
-      const detail = format.value ? format.selectedOptions[0].textContent : '自动识别使用客户端对应的格式，以下以 Clash 为例。'
-      modal(item.name + ' · 节点明细', `<div class="stack"><p class="muted">${esc(detail)}</p>${nodeList(nodes, ctx)}</div>`)
-    }
+    const button = event.target.closest('[data-op]')
+    const op = button?.dataset.op
+    if (op === 'retry') return update()
+    if (op === 'nodes') return nodeDetails(item,button.dataset.format,ctx,read)
     if (op === 'edit') editSubscription(item, ctx)
-    if (op === 'preview') preview(item, format.value, ctx)
+    if (op === 'preview') {
+      const best = mainFormats.find(([key])=>stats.get(key)?.included)
+      return preview(item,format.value || best?.[0] || 'clash',ctx)
+    }
     if (op === 'copy' || op === 'qr') return share(item, format.value, op === 'qr', ctx)
     if (op === 'rotate' || op === 'delete') confirmChange(item, op === 'rotate', ctx)
   }
@@ -486,7 +568,7 @@ export async function renderSubscriptions(host, ctx) {
       ? `<div class="sub-grid">${subs.map(item => subscriptionCard(item, view)).join('')}</div>`
       : `<div class="card empty sub-empty"><span class="badge teal">${icon('subs')}</span>
         <h2>创建第一条订阅</h2>
-        <p>按用途把节点分成日常、备用或测试订阅。<br>节点变更后，设备刷新原链接即可。</p>
+        <p>自建与外部节点可以共用一条链接。<br>客户端更新订阅时自动获取对应格式。</p>
         <button data-new class="pri">${icon('plus')}新建订阅</button></div>`}
   </div>`
   for (const b of host.querySelectorAll('[data-address]')) b.onclick = () => editAddress(view)

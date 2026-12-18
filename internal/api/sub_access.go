@@ -110,6 +110,7 @@ func (l *subFailureLimiter) refund(slot *subWindow) {
 
 func readPublicSub[T any](a *API, w http.ResponseWriter, r *http.Request, credential string, syntax *regexp.Regexp, lookup func(string) (*T, error)) *T {
 	h := w.Header()
+	h.Add("Vary", "User-Agent")
 	h.Set("Cache-Control", "private, no-store")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Content-Type-Options", "nosniff")
