@@ -1,30 +1,31 @@
 package main
 
 import (
-	"crypto/tls"
 	"encoding/json"
-	"io"
-	"sync"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
 
 	"mmpanel/internal/api"
+	"mmpanel/internal/monitor"
 	"mmpanel/internal/store"
 )
 
-const agentVersion = "0.1.0"
+const agentVersion = api.Version
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "agent" {
@@ -41,11 +42,15 @@ func main() {
 func runMaster(args []string) {
 	fs := flag.NewFlagSet("mmpanel", flag.ExitOnError)
 	port := fs.Int("port", 12889, "监听端口")
+	bind := fs.String("bind", "", "监听地址，留空监听所有接口")
+	edge := fs.String("cloudflare-origin", os.Getenv("MMPANEL_CLOUDFLARE_ORIGIN"), "独立 Cloudflare HTTPS 回源地址，如 0.0.0.0:2053，要求 -bind 绑定回环地址")
 	dataDir := fs.String("data", "./data", "数据目录")
 	adminUser := fs.String("admin", "admin", "管理员用户名")
 	_ = fs.Parse(args)
 
-	_ = os.MkdirAll(*dataDir, 0o755)
+	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
+		log.Fatalf("创建数据目录失败: %v", err)
+	}
 	st, err := store.Open(filepath.Join(*dataDir, "mmpanel.db"))
 	if err != nil {
 		log.Fatalf("打开数据库失败: %v", err)
@@ -58,33 +63,8 @@ func runMaster(args []string) {
 		fmt.Printf("\n=== MMPanel 首次启动 ===\n用户名: %s\n密码:   %s\n（请登录后尽快修改）\n\n", *adminUser, pw)
 	}
 	a := api.New(st, filepath.Join(*dataDir, "mmpanel.db"))
-	addr := fmt.Sprintf(":%d", *port)
-	srv := &http.Server{Addr: addr, Handler: a, ReadHeaderTimeout: 20 * time.Second}
-	// 若设置里指定了证书名（tls_cert_name）且证书库里有 → 直接上 HTTPS
-	if certName := st.GetSetting("tls_cert_name"); certName != "" {
-		tlsCfg := &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-				c, err := st.GetCertByName(certName)
-				if err != nil || c == nil {
-					return nil, fmt.Errorf("证书 %s 不存在", certName)
-				}
-				cert, err := tls.X509KeyPair([]byte(c.CertPEM), []byte(c.KeyPEM))
-				if err != nil {
-					return nil, err
-				}
-				return &cert, nil
-			},
-		}
-		srv.TLSConfig = tlsCfg
-		log.Printf("MMPanel 主控已启动: https://0.0.0.0:%d (证书 %s)", *port, certName)
-		if err := srv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatal(err)
-		}
-		return
-	}
-	log.Printf("MMPanel 主控已启动: http://0.0.0.0:%d", *port)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	addr := net.JoinHostPort(*bind, fmt.Sprint(*port))
+	if err := a.ServePanel(addr, strings.TrimSpace(*edge)); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
 }
@@ -92,10 +72,10 @@ func runMaster(args []string) {
 // ---------- sing-box 流量累计（Clash API /connections 轮询 + wg show）----------
 
 var (
-	sbTrafficMu sync.Mutex
-	sbTraffic   = map[string][2]int64{} // inbound 名 -> {up, down}
-	connStateMu sync.Mutex
-	connState   = map[string][2]int64{} // conn id -> {up, down}
+	sbTrafficMu  sync.Mutex
+	sbTraffic    = map[string][2]int64{} // inbound 名 -> {up, down}
+	connStateMu  sync.Mutex
+	connState    = map[string][2]int64{} // conn id -> {up, down}
 	sbInboundsMu sync.Mutex
 	sbInbounds   []string // 最近一次下发的 sing-box 入站名
 )
@@ -261,6 +241,19 @@ func sbClashPoller() {
 	}
 }
 
+// Unlike Xray, WireGuard reports cumulative counters. Keep the baseline
+// across controller reconnects and handle counter resets independently.
+var wgPrevious = map[string][2]int64{}
+
+func wgDelta(prev, cur [2]int64) [2]int64 {
+	for i := range cur {
+		if cur[i] >= prev[i] {
+			cur[i] -= prev[i]
+		}
+	}
+	return cur
+}
+
 // wgTraffic 读取内核 wireguard 接口的转发计数（接口名 wg-<inbound 名>）
 func wgTraffic() map[string][2]int64 {
 	out := map[string][2]int64{}
@@ -288,7 +281,13 @@ func wgTraffic() map[string][2]int64 {
 			}
 		}
 		name := strings.TrimPrefix(iface, "wg-")
-		out[name] = [2]int64{tx, rx} // up=tx(发出), down=rx(收到)
+		current := [2]int64{tx, rx}
+		if prev, ok := wgPrevious[iface]; ok {
+			out[name] = wgDelta(prev, current)
+		} else {
+			out[name] = current
+		}
+		wgPrevious[iface] = current
 	}
 	return out
 }
@@ -296,7 +295,8 @@ func wgTraffic() map[string][2]int64 {
 func runAgent(args []string) {
 	fs := flag.NewFlagSet("agent", flag.ExitOnError)
 	master := fs.String("master", "", "主控地址，如 http://1.2.3.4:12889")
-	token := fs.String("token", "", "服务器 token")
+	token := fs.String("token", os.Getenv("MMP_AGENT_TOKEN"), "服务器 token（也可用 MMP_AGENT_TOKEN）")
+	watch := fs.Bool("monitor-only", false, "仅上报系统指标，不执行配置、证书或流量操作")
 	xrayCfg := fs.String("xray-config", "/usr/local/etc/xray/config.json", "xray 配置文件路径")
 	xraySvc := fs.String("xray-service", "xray", "xray systemd 服务名")
 	sbCfg := fs.String("singbox-config", "/usr/local/etc/sing-box/config.json", "sing-box 配置文件路径")
@@ -306,28 +306,73 @@ func runAgent(args []string) {
 		log.Fatal("agent 需要 --master 和 --token")
 	}
 
-	go sbClashPoller()
+	if !*watch {
+		_ = wgTraffic()
+		go sbClashPoller()
+	}
 
 	wsURL := strings.Replace(*master, "https://", "wss://", 1)
 	wsURL = strings.Replace(wsURL, "http://", "ws://", 1)
-	wsURL = strings.TrimRight(wsURL, "/") + "/agent/ws?token=" + *token
+	wsURL = strings.TrimRight(wsURL, "/") + "/agent/ws"
 
 	for {
-		if err := agentSession(wsURL, *xrayCfg, *xraySvc, *sbCfg, *sbSvc); err != nil {
+		if err := agentSession(wsURL, *token, *xrayCfg, *xraySvc, *sbCfg, *sbSvc, *watch); err != nil {
 			log.Printf("agent 断开: %v（3 秒后重连）", err)
 		}
 		time.Sleep(3 * time.Second)
 	}
 }
 
-func agentSession(wsURL, cfgPath, svc, sbCfgPath, sbSvc string) error {
-	c, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch bool) error {
+	c, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Authorization": {"Bearer " + token}})
 	if err != nil {
 		return err
 	}
 	defer c.Close()
-	_ = c.WriteJSON(map[string]any{"type": "hello", "version": agentVersion})
-	log.Printf("已连接主控 %s", wsURL)
+	// Commands and sampling share the same socket. Gorilla permits one writer.
+	var mu sync.Mutex
+	send := func(msg any) error {
+		mu.Lock()
+		defer mu.Unlock()
+		_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		return c.WriteJSON(msg)
+	}
+	if err := send(map[string]any{"type": "hello", "version": agentVersion, "monitor_only": watch}); err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		sampler := monitor.NewSampler()
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		ready := false
+		var nextStatus time.Time
+		for {
+			sample, err := sampler.Sample()
+			if err == nil {
+				// The first sample establishes the CPU/network baseline.
+				if ready && send(map[string]any{"type": "metrics", "sample": sample}) != nil {
+					_ = c.Close()
+					return
+				}
+				ready = true
+			}
+			if !watch && time.Now().After(nextStatus) {
+				nextStatus = time.Now().Add(time.Minute)
+				if send(map[string]any{"type": "status", "xray_running": isActive(svc)}) != nil {
+					_ = c.Close()
+					return
+				}
+			}
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	log.Print("已连接主控")
 
 	for {
 		var m struct {
@@ -344,13 +389,19 @@ func agentSession(wsURL, cfgPath, svc, sbCfgPath, sbSvc string) error {
 		if err := c.ReadJSON(&m); err != nil {
 			return err
 		}
+		if watch {
+			if err := send(map[string]any{"type": "result", "id": m.ID, "ok": false, "msg": "节点处于仅监控模式"}); err != nil {
+				return err
+			}
+			continue
+		}
 		switch m.Type {
 		case "apply":
 			msg, err := applyConfig(cfgPath, svc, sbCfgPath, sbSvc, m.Files, m.Config, m.SingBox, m.WireGuard, m.Ext)
-			_ = c.WriteJSON(map[string]any{"type": "result", "id": m.ID, "ok": err == nil, "msg": msg})
+			_ = send(map[string]any{"type": "result", "id": m.ID, "ok": err == nil, "msg": msg})
 		case "status":
 			running := isActive(svc)
-			_ = c.WriteJSON(map[string]any{"type": "status", "id": m.ID, "ok": true, "xray_running": running})
+			_ = send(map[string]any{"type": "status", "id": m.ID, "ok": true, "xray_running": running})
 		case "acme-http":
 			dir, _ := os.MkdirTemp("", "mmacme-*")
 			exe, _ := os.Executable()
@@ -368,14 +419,14 @@ func agentSession(wsURL, cfgPath, svc, sbCfgPath, sbSvc string) error {
 				}
 			}
 			_ = os.RemoveAll(dir)
-			_ = c.WriteJSON(rec)
+			_ = send(rec)
 		case "traffic":
 			stats, err := queryTraffic()
 			out := map[string]any{"type": "traffic", "id": m.ID, "ok": err == nil, "traffic": stats}
 			if err != nil {
 				out["msg"] = err.Error()
 			}
-			_ = c.WriteJSON(out)
+			_ = send(out)
 		}
 	}
 }
@@ -402,21 +453,29 @@ func chownToService(path string) {
 	_ = os.Chown(path, uid, gid)
 }
 
-func writeFiles(files []agentFile) error {
+func writeFiles(batch *fileBatch, files []agentFile, dir string) (map[string]string, error) {
+	staged := make(map[string]string, len(files))
 	for _, f := range files {
-		mode := fs.FileMode(0o600)
-		if f.Mode == "644" {
-			mode = 0o644
+		if filepath.Dir(f.Path) != dir || filepath.Clean(f.Path) != f.Path {
+			return nil, errors.New("证书路径无效")
 		}
-		if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
-			return err
+		mode := fs.FileMode(0600)
+		switch filepath.Ext(f.Path) {
+		case ".crt":
+			if f.Mode == "644" {
+				mode = 0644
+			}
+		case ".key":
+		default:
+			return nil, errors.New("证书扩展名无效")
 		}
-		if err := os.WriteFile(f.Path, []byte(f.Content), mode); err != nil {
-			return err
+		tmp, err := batch.stage(f.Path, []byte(f.Content), mode, false, true)
+		if err != nil {
+			return nil, err
 		}
-		chownToService(f.Path)
+		staged[f.Path] = tmp
 	}
-	return nil
+	return staged, nil
 }
 
 // queryTraffic 通过 xray api 查询各入站与各用户的流量（并清零计数器）
@@ -512,67 +571,18 @@ func queryTraffic() (map[string]map[string]int64, error) {
 	}
 	// 用户维度
 	if hasXray {
-	if stats, err := run("user>>>"); err == nil {
-		for _, st := range stats {
-			parts := strings.Split(st.Name, ">>>")
-			if len(parts) != 4 || !strings.HasPrefix(parts[1], "u-") {
-				continue
+		if stats, err := run("user>>>"); err == nil {
+			for _, st := range stats {
+				parts := strings.Split(st.Name, ">>>")
+				if len(parts) != 4 || !strings.HasPrefix(parts[1], "u-") {
+					continue
+				}
+				name := strings.TrimPrefix(strings.Split(parts[1], "@")[0], "u-")
+				add("user:"+name, parts[3], toInt(st.Value))
 			}
-			name := strings.TrimPrefix(strings.Split(parts[1], "@")[0], "u-")
-			add("user:"+name, parts[3], toInt(st.Value))
 		}
-	}
 	}
 	return res, nil
-}
-
-func applySingBox(path, svc string, raw json.RawMessage) (string, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return "", nil
-	}
-	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return "sing-box 配置 JSON 解析失败: " + err.Error(), err
-	}
-	if m, ok := v.(map[string]any); ok {
-		if ins, ok := m["inbounds"].([]any); ok {
-			var names []string
-			for _, it := range ins {
-				if im, ok := it.(map[string]any); ok {
-					if tag, _ := im["tag"].(string); strings.HasPrefix(tag, "in-") {
-						names = append(names, strings.TrimPrefix(tag, "in-"))
-					}
-				}
-			}
-			sbInboundsMu.Lock()
-			sbInbounds = names
-			sbInboundsMu.Unlock()
-		}
-	}
-	out, _ := json.MarshalIndent(v, "", "  ")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err.Error(), err
-	}
-	if b, err := os.ReadFile(path); err == nil {
-		_ = os.WriteFile(path+".bak", b, 0o600)
-	}
-	if err := os.WriteFile(path, out, 0o600); err != nil {
-		return err.Error(), err
-	}
-	bin, err := exec.LookPath("sing-box")
-	if err != nil {
-		return "已写入 sing-box 配置，但本机未安装 sing-box", nil
-	}
-	if chk := exec.Command(bin, "check", "-c", path); true {
-		if cb, err := chk.CombinedOutput(); err != nil {
-			return "sing-box 配置校验失败: " + tail(string(cb), 300), err
-		}
-	}
-	res := exec.Command("systemctl", "restart", svc)
-	if rb, err := res.CombinedOutput(); err != nil {
-		return "sing-box 重启失败: " + tail(string(rb), 300), err
-	}
-	return "sing-box 配置已写入并重启 " + svc, nil
 }
 
 // applyWireGuard 写 /etc/wireguard/<iface>.conf 并拉起 wg-quick@<iface>
@@ -602,65 +612,30 @@ func applyWireGuard(confs map[string]string) (string, error) {
 }
 
 func applyConfig(path, svc, sbPath, sbSvc string, files []agentFile, raw json.RawMessage, sbc json.RawMessage, wgc map[string]string, extp []agentExt) (string, error) {
-	if len(files) > 0 {
-		if err := writeFiles(files); err != nil {
-			return "写入证书文件失败: " + err.Error(), err
+	if len(wgc) > 0 {
+		if _, err := exec.LookPath("wg-quick"); err != nil {
+			return "未安装 wireguard-tools", err
 		}
 	}
-	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return "配置 JSON 解析失败: " + err.Error(), err
+	var configs []coreConfig
+	for _, c := range []coreConfig{{"xray", path, svc, raw}, {"sing-box", sbPath, sbSvc, sbc}} {
+		if len(c.raw) > 0 && strings.TrimSpace(string(c.raw)) != "null" {
+			configs = append(configs, c)
+		}
 	}
-	out, _ := json.MarshalIndent(v, "", "  ")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if len(configs) == 0 && (len(files) > 0 || (len(wgc) == 0 && len(extp) == 0)) {
+		return "配置 JSON 解析失败", errors.New("缺少配置")
+	}
+	if err := deployCores(configs, files, managedCertDir, runCoreCommand); err != nil {
 		return err.Error(), err
 	}
-	// 备份旧配置
-	if b, err := os.ReadFile(path); err == nil {
-		_ = os.WriteFile(path+".bak", b, 0o600)
+	if msg, err := applyWireGuard(wgc); err != nil || strings.Contains(msg, "未安装 wireguard-tools") {
+		return "WireGuard 启动失败", errors.New("WireGuard 启动失败")
 	}
-	if err := os.WriteFile(path, out, 0o600); err != nil {
-		return err.Error(), err
+	if _, err := applyExt(extp); err != nil {
+		return "独立服务部署失败", errors.New("独立服务部署失败")
 	}
-	chownToService(path)
-	// 可选：校验配置
-	if bin, err := exec.LookPath("xray"); err == nil {
-		test := exec.Command(bin, "run", "-test", "-c", path)
-		if tb, err := test.CombinedOutput(); err != nil {
-			return "xray 配置校验失败: " + tail(string(tb), 300), err
-		}
-	}
-	// 重启服务（xray / sing-box / wireguard 各自尝试，错误汇总返回）
-	var msgs, errs []string
-	if len(raw) > 0 && string(raw) != "null" {
-		if rb, err := exec.Command("systemctl", "restart", svc).CombinedOutput(); err != nil {
-			errs = append(errs, "xray 重启失败: "+tail(string(rb), 200))
-		} else {
-			msgs = append(msgs, "配置已写入并重启 "+svc)
-		}
-	}
-	if sbm, err := applySingBox(sbPath, sbSvc, sbc); err != nil {
-		errs = append(errs, sbm)
-	} else if sbm != "" {
-		msgs = append(msgs, sbm)
-	}
-	if wgm, err := applyWireGuard(wgc); err != nil {
-		errs = append(errs, wgm)
-	} else if wgm != "" {
-		msgs = append(msgs, wgm)
-	}
-	if exm, err := applyExt(extp); err != nil {
-		errs = append(errs, exm)
-	} else if exm != "" {
-		msgs = append(msgs, exm)
-	}
-	if len(errs) > 0 {
-		return strings.Join(msgs, "；"), errors.New(strings.Join(errs, "；"))
-	}
-	if len(msgs) == 0 {
-		return "已写入配置", nil
-	}
-	return strings.Join(msgs, "；"), nil
+	return "配置已写入并重启相关服务", nil
 }
 
 func isActive(svc string) bool {

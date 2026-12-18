@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -112,18 +114,28 @@ func (a *API) hDeleteUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true})
 }
 
-// deployUserInbounds 把用户所属的入站所在服务器都重新下发
-func (a *API) deployUserInbounds(u *store.User) {
+// 每台服务器只下发一次。某个节点离线时继续处理其余节点，并汇总失败原因。
+func (a *API) deployUserInbounds(u *store.User, deploy func(int64) (string, error)) (int, error) {
 	seen := map[int64]bool{}
-	ids, _ := a.st.UserInbounds(u.ID)
-	for _, iid := range ids {
+	var failures []error
+	succeeded := 0
+	for _, iid := range u.InboundIDs {
 		in, err := a.st.GetInbound(iid)
-		if err != nil || in == nil || seen[in.ServerID] {
+		if err != nil || in == nil {
+			failures = append(failures, fmt.Errorf("无法读取入站 #%d，请检查用户的入站范围", iid))
+			continue
+		}
+		if seen[in.ServerID] {
 			continue
 		}
 		seen[in.ServerID] = true
-		_, _ = a.deployServer(in.ServerID)
+		if _, err := deploy(in.ServerID); err != nil {
+			failures = append(failures, fmt.Errorf("服务器 #%d 部署失败：%w", in.ServerID, err))
+			continue
+		}
+		succeeded++
 	}
+	return succeeded, errors.Join(failures...)
 }
 
 func (a *API) hDeployUser(w http.ResponseWriter, r *http.Request) {
@@ -132,8 +144,20 @@ func (a *API) hDeployUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "用户不存在")
 		return
 	}
-	a.deployUserInbounds(u)
-	writeJSON(w, map[string]any{"ok": true, "message": "已下发给所属入站的服务器"})
+	if len(u.InboundIDs) == 0 {
+		writeErr(w, http.StatusBadRequest, "该用户未选择入站")
+		return
+	}
+	n, err := a.deployUserInbounds(u, a.deployServer)
+	if err != nil {
+		message := err.Error()
+		if n > 0 {
+			message = fmt.Sprintf("部分部署成功（%d 台）。%s", n, message)
+		}
+		writeErr(w, http.StatusBadGateway, message)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "message": fmt.Sprintf("已部署到 %d 台服务器", n)})
 }
 
 // userConfig 生成该用户在各入站上的配置（含其凭据）
@@ -145,18 +169,15 @@ func (a *API) userEntries(u *store.User) ([]sub.Entry, error) {
 		if err != nil || in == nil || !in.Enabled {
 			continue
 		}
-		srv, err := a.st.GetServer(in.ServerID)
-		if err != nil || srv == nil {
+		addr, err := a.st.NodeAddress(in.ServerID)
+		if err != nil || addr == "" {
 			continue
 		}
-		sp := buildSpec(*in)
+		sp := nodeSpec(*in, addr)
 		sp.UUID = u.UUID
 		sp.Password = u.Password
 		sp.Clients = nil
-		addr := srv.Address
-		if addr == "" {
-			addr = "YOUR_SERVER_IP"
-		}
+
 		out = append(out, sub.Entry{Spec: sp, Addr: addr, Label: in.Name})
 	}
 	return out, nil
@@ -164,9 +185,8 @@ func (a *API) userEntries(u *store.User) ([]sub.Entry, error) {
 
 // hUserSub 用户专属订阅 /sub/u/<uuid>
 func (a *API) hUserSub(w http.ResponseWriter, r *http.Request) {
-	u, err := a.st.GetUserByUUID(r.PathValue("uuid"))
-	if err != nil || u == nil {
-		http.Error(w, "subscription not found", 404)
+	u := readPublicSub(a, w, r, r.PathValue("uuid"), subUUIDSyntax, a.st.GetUserByUUID)
+	if u == nil {
 		return
 	}
 	if !u.Enabled {
@@ -184,10 +204,10 @@ func (a *API) hUserSub(w http.ResponseWriter, r *http.Request) {
 	}
 	entries, err := a.userEntries(u)
 	if err != nil {
-		http.Error(w, err.Error(), 500)
+		http.Error(w, "subscription unavailable", 500)
 		return
 	}
-	a.writeSub(w, r, entries, u.Name, u.Used, u.TrafficLimit, u.ExpireAt)
+	a.writeSub(w, r, entries, u.Name, u.Used, u.TrafficLimit, u.ExpireAt, 0)
 }
 
 // enforceUsers 到期/超额的自动停用，并下发变更
@@ -203,7 +223,7 @@ func (a *API) enforceUsers() {
 		if u.CycleDays > 0 && u.LastResetAt > 0 && now-u.LastResetAt >= u.CycleDays*86400 {
 			_ = a.st.ResetUserCycle(u.ID, now)
 			a.notify("🔄 MMPanel: 用户「" + u.Name + "」流量周期重置")
-			a.deployUserInbounds(u)
+			a.deployUserInbounds(u, a.redeployApplied)
 			continue
 		}
 		if !u.Enabled {
@@ -220,6 +240,6 @@ func (a *API) enforceUsers() {
 		}
 		_ = a.st.DisableUser(u.ID)
 		a.notify("⛔ MMPanel: 用户「" + u.Name + "」" + reason + "，已自动停用")
-		a.deployUserInbounds(u)
+		a.deployUserInbounds(u, a.redeployApplied)
 	}
 }

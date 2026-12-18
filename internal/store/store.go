@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,7 +13,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db      *sql.DB
+	samples sampleCache
+}
 
 type Server struct {
 	ID          int64  `json:"id"`
@@ -32,7 +34,7 @@ type Inbound struct {
 	ID        int64  `json:"id"`
 	ServerID  int64  `json:"server_id"`
 	Name      string `json:"name"`
-	Protocol  string `json:"protocol"`  // vless / vmess / trojan / shadowsocks
+	Protocol  string `json:"protocol"` // vless / vmess / trojan / shadowsocks
 	Port      int    `json:"port"`
 	Transport string `json:"transport"` // tcp / ws
 	Security  string `json:"security"`  // none / tls / reality
@@ -45,14 +47,16 @@ type Inbound struct {
 }
 
 type Subscription struct {
-	ID           int64   `json:"id"`
-	Name         string  `json:"name"`
-	Token        string  `json:"token"`
-	InboundIDs   string  `json:"inbound_ids"` // JSON []
-	TrafficLimit int64   `json:"traffic_limit"`
-	ExpireAt     int64   `json:"expire_at"`
-	CreatedAt    int64   `json:"created_at"`
-	Used         int64   `json:"used"`
+	DeployedOnly bool   `json:"deployed_only"`
+	TemplateID   int64  `json:"template_id"`
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	Token        string `json:"token,omitempty"`
+	InboundIDs   string `json:"inbound_ids"` // JSON []
+	TrafficLimit int64  `json:"traffic_limit"`
+	ExpireAt     int64  `json:"expire_at"`
+	CreatedAt    int64  `json:"created_at"`
+	Used         int64  `json:"used"`
 }
 
 const schema = `
@@ -79,6 +83,22 @@ CREATE TABLE IF NOT EXISTS servers (
   last_seen INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS server_meta (
+  node_domain TEXT NOT NULL DEFAULT '',
+  server_id INTEGER PRIMARY KEY,
+  monitor_only INTEGER NOT NULL DEFAULT 0,
+  group_name TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  expires_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS monitor_samples (
+  server_id INTEGER NOT NULL,
+  minute INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  payload TEXT NOT NULL,
+  PRIMARY KEY (server_id, minute)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS monitor_samples_at ON monitor_samples(at);
 CREATE TABLE IF NOT EXISTS inbounds (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   server_id INTEGER NOT NULL,
@@ -99,6 +119,8 @@ CREATE TABLE IF NOT EXISTS subscriptions (
   name TEXT NOT NULL,
   token TEXT UNIQUE NOT NULL,
   inbound_ids TEXT NOT NULL DEFAULT '[]',
+  deployed_only INTEGER NOT NULL DEFAULT 0,
+  template_id INTEGER NOT NULL DEFAULT 0,
   traffic_limit INTEGER NOT NULL DEFAULT 0,
   expire_at INTEGER NOT NULL DEFAULT 0,
   used INTEGER NOT NULL DEFAULT 0,
@@ -189,7 +211,6 @@ type Cert struct {
 	CreatedAt int64  `json:"created_at"`
 }
 
-
 func Open(path string) (*Store, error) {
 	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)")
 	if err != nil {
@@ -197,18 +218,32 @@ func Open(path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db}
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schema + deploymentSchema); err != nil {
+		db.Close()
 		return nil, err
 	}
-	// 老库补列（新库已含，忽略 duplicate column 错误）
-	for _, stmt := range []string{
-		"ALTER TABLE inbounds ADD COLUMN up INTEGER NOT NULL DEFAULT 0",
-		"ALTER TABLE inbounds ADD COLUMN down INTEGER NOT NULL DEFAULT 0",
-		"ALTER TABLE inbounds ADD COLUMN core TEXT NOT NULL DEFAULT 'xray'",
-		"ALTER TABLE users ADD COLUMN cycle_days INTEGER NOT NULL DEFAULT 0",
-		"ALTER TABLE users ADD COLUMN last_reset_at INTEGER NOT NULL DEFAULT 0",
+	// Build only from the constant identifiers below. In particular old
+	// subscriptions keep their original policy and token after an upgrade.
+	for _, column := range []struct{ table, name, definition string }{
+		{"inbounds", "up", "INTEGER NOT NULL DEFAULT 0"},
+		{"inbounds", "down", "INTEGER NOT NULL DEFAULT 0"},
+		{"inbounds", "core", "TEXT NOT NULL DEFAULT 'xray'"},
+		{"users", "cycle_days", "INTEGER NOT NULL DEFAULT 0"},
+		{"users", "last_reset_at", "INTEGER NOT NULL DEFAULT 0"},
+		{"subscriptions", "deployed_only", "INTEGER NOT NULL DEFAULT 0"},
+		{"subscriptions", "template_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"server_meta", "monitor_only", "INTEGER NOT NULL DEFAULT 0"},
+		{"server_meta", "node_domain", "TEXT NOT NULL DEFAULT ''"},
 	} {
-		_, _ = db.Exec(stmt)
+		var n int
+		err := db.QueryRow("SELECT COUNT(*) FROM pragma_table_info(?) WHERE name=?", column.table, column.name).Scan(&n)
+		if err == nil && n == 0 {
+			_, err = db.Exec("ALTER TABLE " + column.table + " ADD COLUMN " + column.name + " " + column.definition)
+		}
+		if err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate %s.%s: %w", column.table, column.name, err)
+		}
 	}
 	return s, nil
 }
@@ -226,7 +261,7 @@ func (s *Store) EnsureAdmin(user string) (string, error) {
 	if n > 0 {
 		return "", nil
 	}
-	pw := randHex(6)
+	pw := randHex(16)
 	h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
 	if err != nil {
 		return "", err
@@ -284,8 +319,22 @@ func (s *Store) UpdatePassword(adminID int64, oldPw, newPw string) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec("UPDATE admins SET password_hash=? WHERE id=?", string(h), adminID)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec("UPDATE admins SET password_hash=? WHERE id=? AND password_hash=?", string(h), adminID, hash)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.New("管理员密码已更新，请重新登录")
+	}
+	if _, err = tx.Exec("DELETE FROM sessions WHERE admin_id=?", adminID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // AdminIDBySession 从会话拿管理员 id
@@ -365,9 +414,30 @@ func (s *Store) UpdateServer(id int64, name, address string) error {
 }
 
 func (s *Store) DeleteServer(id int64) error {
-	_, _ = s.db.Exec("DELETE FROM inbounds WHERE server_id=?", id)
-	_, err := s.db.Exec("DELETE FROM servers WHERE id=?", id)
-	return err
+	s.samples.mu.Lock()
+	defer s.samples.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, query := range []string{
+		"DELETE FROM monitor_samples WHERE server_id=?",
+		"DELETE FROM server_deployments WHERE server_id=?",
+		"DELETE FROM deployment_history WHERE server_id=?",
+		"DELETE FROM server_meta WHERE server_id=?",
+		"DELETE FROM inbounds WHERE server_id=?",
+		"DELETE FROM servers WHERE id=?",
+	} {
+		if _, err := tx.Exec(query, id); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	delete(s.samples.lastMinute, id)
+	return nil
 }
 
 func (s *Store) RotateToken(id int64) (string, error) {
@@ -475,56 +545,6 @@ func (s *Store) UpdateInbound(x *Inbound) error {
 
 func (s *Store) DeleteInbound(id int64) error {
 	_, err := s.db.Exec("DELETE FROM inbounds WHERE id=?", id)
-	return err
-}
-
-// ---------- Subscriptions ----------
-
-func (s *Store) ListSubs() ([]Subscription, error) {
-	rows, err := s.db.Query("SELECT id,name,token,inbound_ids,traffic_limit,expire_at,used,created_at FROM subscriptions ORDER BY id DESC")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Subscription
-	for rows.Next() {
-		var x Subscription
-		if err := rows.Scan(&x.ID, &x.Name, &x.Token, &x.InboundIDs, &x.TrafficLimit, &x.ExpireAt, &x.Used, &x.CreatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, x)
-	}
-	return out, nil
-}
-
-func (s *Store) SubByToken(token string) (*Subscription, error) {
-	var x Subscription
-	err := s.db.QueryRow("SELECT id,name,token,inbound_ids,traffic_limit,expire_at,used,created_at FROM subscriptions WHERE token=?", token).
-		Scan(&x.ID, &x.Name, &x.Token, &x.InboundIDs, &x.TrafficLimit, &x.ExpireAt, &x.Used, &x.CreatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &x, nil
-}
-
-func (s *Store) CreateSub(name string, ids []int64) (*Subscription, error) {
-	b, _ := json.Marshal(ids)
-	tok := randHex(12)
-	res, err := s.db.Exec("INSERT INTO subscriptions(name,token,inbound_ids,created_at) VALUES(?,?,?,?)",
-		name, tok, string(b), time.Now().Unix())
-	if err != nil {
-		return nil, err
-	}
-	id, _ := res.LastInsertId()
-	return &Subscription{ID: id, Name: name, Token: tok, InboundIDs: string(b)}, nil
-}
-
-func (s *Store) UpdateSub(x *Subscription) error {
-	_, err := s.db.Exec("UPDATE subscriptions SET name=?,inbound_ids=?,traffic_limit=?,expire_at=? WHERE id=?",
-		x.Name, x.InboundIDs, x.TrafficLimit, x.ExpireAt, x.ID)
 	return err
 }
 
@@ -717,12 +737,16 @@ func (s *Store) ListCerts() ([]Cert, error) {
 		}
 		out = append(out, c)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (s *Store) GetCertByName(name string) (*Cert, error) {
+	return getCertByName(s.db, name)
+}
+
+func getCertByName(db interface{ QueryRow(string, ...any) *sql.Row }, name string) (*Cert, error) {
 	var c Cert
-	err := s.db.QueryRow("SELECT id,name,domain,cert_pem,key_pem,source,provider,not_after,created_at FROM certs WHERE name=?", name).
+	err := db.QueryRow("SELECT id,name,domain,cert_pem,key_pem,source,provider,not_after,created_at FROM certs WHERE name=?", name).
 		Scan(&c.ID, &c.Name, &c.Domain, &c.CertPEM, &c.KeyPEM, &c.Source, &c.Provider, &c.NotAfter, &c.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -734,20 +758,23 @@ func (s *Store) GetCertByName(name string) (*Cert, error) {
 }
 
 func (s *Store) UpsertCert(c *Cert) error {
+	return upsertCert(s.db, c)
+}
+
+type certWriter interface {
+	Exec(string, ...any) (sql.Result, error)
+}
+
+func upsertCert(db certWriter, c *Cert) error {
 	if c.CreatedAt == 0 {
 		c.CreatedAt = time.Now().Unix()
 	}
-	_, err := s.db.Exec(`INSERT INTO certs(name,domain,cert_pem,key_pem,source,provider,not_after,created_at)
+	_, err := db.Exec(`INSERT INTO certs(name,domain,cert_pem,key_pem,source,provider,not_after,created_at)
 		VALUES(?,?,?,?,?,?,?,?)
 		ON CONFLICT(name) DO UPDATE SET domain=excluded.domain, cert_pem=excluded.cert_pem,
 			key_pem=excluded.key_pem, source=excluded.source, provider=excluded.provider,
 			not_after=excluded.not_after`,
 		c.Name, c.Domain, c.CertPEM, c.KeyPEM, c.Source, c.Provider, c.NotAfter, c.CreatedAt)
-	return err
-}
-
-func (s *Store) DeleteCert(id int64) error {
-	_, err := s.db.Exec("DELETE FROM certs WHERE id=?", id)
 	return err
 }
 
@@ -892,8 +919,18 @@ func (s *Store) SaveTemplate(t *Template) error {
 }
 
 func (s *Store) DeleteTemplate(id int64) error {
-	_, err := s.db.Exec("DELETE FROM templates WHERE id=?", id)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("UPDATE subscriptions SET template_id=0 WHERE template_id=?", id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM templates WHERE id=?", id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ---------- 流量日账 ----------
@@ -917,10 +954,18 @@ func (s *Store) AddDailyTraffic(date string, serverID int64, inbound, user strin
 	return err
 }
 
+// The current calendar day counts as the last day of the requested interval.
+func trafficWindow(days int) (string, string) {
+	today := time.Now()
+	return today.AddDate(0, 0, 1-days).Format(time.DateOnly), today.Format(time.DateOnly)
+}
+
+// DailyTotals uses inbound counters only. User counters attribute some of
+// the same bytes to individuals and must not be added to network totals.
 func (s *Store) DailyTotals(days int) ([]DailyTotal, error) {
-	cutoff := time.Now().AddDate(0, 0, -days).Format("2006-01-02")
+	start, end := trafficWindow(days)
 	rows, err := s.db.Query(`SELECT date, SUM(up), SUM(down) FROM traffic_daily
-		WHERE date >= ? GROUP BY date ORDER BY date`, cutoff)
+		WHERE inbound != '' AND date BETWEEN ? AND ? GROUP BY date ORDER BY date`, start, end)
 	if err != nil {
 		return nil, err
 	}
@@ -937,9 +982,9 @@ func (s *Store) DailyTotals(days int) ([]DailyTotal, error) {
 
 // TrafficByUser 近 days 天按用户汇总
 func (s *Store) TrafficByUser(days int, limit int) ([]TrafficRank, error) {
-	cutoff := time.Now().AddDate(0, 0, -days).Format("2006-01-02")
+	start, end := trafficWindow(days)
 	rows, err := s.db.Query(`SELECT user, SUM(up), SUM(down) FROM traffic_daily
-		WHERE user != '' AND date >= ? GROUP BY user ORDER BY SUM(up)+SUM(down) DESC LIMIT ?`, cutoff, limit)
+		WHERE user != '' AND date BETWEEN ? AND ? GROUP BY user ORDER BY SUM(up)+SUM(down) DESC LIMIT ?`, start, end, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -955,9 +1000,9 @@ func (s *Store) TrafficByUser(days int, limit int) ([]TrafficRank, error) {
 }
 
 func (s *Store) TrafficByInbound(days int, limit int) ([]TrafficRank, error) {
-	cutoff := time.Now().AddDate(0, 0, -days).Format("2006-01-02")
+	start, end := trafficWindow(days)
 	rows, err := s.db.Query(`SELECT inbound, SUM(up), SUM(down) FROM traffic_daily
-		WHERE inbound != '' AND date >= ? GROUP BY inbound ORDER BY SUM(up)+SUM(down) DESC LIMIT ?`, cutoff, limit)
+		WHERE inbound != '' AND date BETWEEN ? AND ? GROUP BY inbound ORDER BY SUM(up)+SUM(down) DESC LIMIT ?`, start, end, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -983,7 +1028,11 @@ type ACMEMeta struct {
 }
 
 func (s *Store) SaveACMEMeta(m *ACMEMeta) error {
-	_, err := s.db.Exec(`INSERT INTO acme_meta(cert_name,domain,email,provider,creds) VALUES(?,?,?,?,?)
+	return saveACMEMeta(s.db, m)
+}
+
+func saveACMEMeta(db certWriter, m *ACMEMeta) error {
+	_, err := db.Exec(`INSERT INTO acme_meta(cert_name,domain,email,provider,creds) VALUES(?,?,?,?,?)
 		ON CONFLICT(cert_name) DO UPDATE SET domain=excluded.domain,email=excluded.email,provider=excluded.provider,creds=excluded.creds`,
 		m.CertName, m.Domain, m.Email, m.Provider, m.Creds)
 	return err

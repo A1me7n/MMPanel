@@ -1,0 +1,242 @@
+import { api, esc, icon, toast } from './ui.js'
+
+const asURL = value => !value || value.includes('://') ? value : 'https://'+value
+const portOf = address => address?.match(/:(\d+)$/)?.[1] || ''
+
+export function bindingTarget(host) {
+  const form=host.querySelector('form[data-purpose]')
+  if (!form) return
+  const raw=form.elements.address.value.trim()
+  try {
+    const url=new URL(asURL(raw))
+    if (!url.hostname || url.username || url.password || !/^https?:$/.test(url.protocol)) return
+    return {domain:url.hostname, serverID:Number(form.elements.server?.value || 0), role:form.dataset.purpose}
+  } catch {}
+}
+
+// Keep server-reported listeners distinct from the public address in the editor.
+export function listenerView(state, cert, publicAddress = '') {
+  if (!state?.address) return '<p class="muted">未读取到主控监听状态，请先核对访问方式。</p>'
+  const main = state.tls ? 'HTTPS' : 'HTTP'
+  const separate = state.https_address
+  const port = portOf(separate || state.address)
+  let external = ''
+  try { external = new URL(asURL(publicAddress)).port || '443' } catch {}
+  const notes = []
+  if (separate) {
+    notes.push(cert ? `保存证书后即时更新，主控 ${main} 保持不变。` :
+      '端口监听不代表 HTTPS 可用。请在域名管理中绑定面板域名和匹配的证书。')
+    if (cert && !publicAddress) notes.push('请在域名管理中确认已保存面板地址。')
+    if (state.https_loopback) {
+      notes.push('此入口仅本机可达，请配置反向代理或隧道。')
+    } else if (state.https_cloudflare) {
+      notes.push('仅接受 Cloudflare 回源。请开启代理，'+(port !== '443' ?
+        `用源站规则（Origin Rules）将目标端口设为 ${port}，面板地址无需端口。` : '面板地址无需端口。'))
+    } else if (external && port && port !== external) {
+      notes.push(`访问端口 ${external} 与监听端口 ${port} 不同，请核对反向代理或端口转发。`)
+    }
+  } else if (!state.tls && state.loopback) {
+    notes.push('当前仅本机可达。若由反向代理或隧道提供 HTTPS，请将证书留空。')
+    if (cert) notes.push('重启后原 HTTP 隧道和 Agent 将断开，请先安排备用访问方式并调整连接。')
+  } else if (!!cert !== state.tls) {
+    notes.push('切换 HTTP 与 HTTPS 需重启。请先核对反向代理和 Agent 的访问方式。')
+  } else if (state.tls && state.loopback) {
+    notes.push('主控仅本机可达，外部访问需反向代理或隧道。')
+  } else if (state.tls && external && port !== external) {
+    notes.push(`访问端口 ${external} 与主控端口 ${port} 不同，请核对反向代理或端口转发。`)
+  } else {
+    notes.push(state.tls ? '已启用主控 HTTPS。请从外部设备验证访问。' : '使用 HTTPS 反向代理时，主控证书留空。')
+  }
+  return `<div class="dm-runtime">
+    <div class="row"><span>主控 ${main}</span><code>${esc(state.address)}</code>${state.loopback?'<span class="tag">仅本机</span>':''}</div>
+    ${separate?`<div class="row"><span>独立 HTTPS</span><code>${esc(separate)}</code>
+      <span class="tag ${state.https_active?'on':''}">${state.https_active?'监听中':'未监听'}</span></div>`:''}
+    ${state.https_error?`<p class="error">${esc(state.https_error)}</p>`:''}
+    <p class="muted">${esc(notes.join(''))}</p>
+  </div>`
+}
+
+export function confirmTLS(state, cert) {
+  if (state?.https_address) {
+    return confirm((cert?'保存后将立即应用独立 HTTPS 证书。':'移除证书后将无法通过独立 HTTPS 入口访问面板。')+'主控端口保持不变，继续保存？')
+  }
+  if (cert && state?.loopback && !state.tls) {
+    return confirm('重启主控后原 HTTP 隧道和 Agent 将断开。请确认已准备备用访问方式并调整连接，继续保存？')
+  }
+  return confirm('请先核对证书、访问地址、反向代理和 Agent 配置。切换 HTTP 与 HTTPS 需重启，继续保存？')
+}
+
+export function tlsSaved(state, cert) {
+  if (state?.https_error) return '设置已保存，请检查独立 HTTPS 入口的错误提示'
+  if (state?.https_address) {
+    if (!cert) return '已清除独立 HTTPS 证书，主控端口保持不变'
+    return state.https_active ? '证书已保存，独立 HTTPS 端口正在监听' : '已保存，独立 HTTPS 入口未监听'
+  }
+  return state && !!cert === state.tls ? '主控证书设置已保存' : '已保存，请核对连接方式后再安排重启'
+}
+
+export function renderBindings(host,ctx) {
+  const roles = [
+    ['panel','面板域名','settings','https://panel.example.com'],
+    ['subscription','订阅域名','subs','https://sub.example.com'],
+    ['node','节点域名','inbounds','hk.example.com'],
+  ]
+  let active='panel', serverID=ctx.servers[0]?.id
+  const server=()=>ctx.servers.find(s=>s.id===serverID)
+  const address=()=>active==='node' ? server()?.node_domain || '' : active==='panel' ? ctx.panelURL || '' : ctx.baseURL || ''
+  host.className='card stack binding'
+  host.innerHTML=`<div class="between"><h2>域名绑定</h2><a href="#/certs">证书管理 ${icon('next')}</a></div>
+    <div class="binding-tabs" role="group" aria-label="域名用途">
+      ${roles.map(([key,label,img])=>`<button data-role="${key}"><span>${icon(img)} ${label}</span><small></small></button>`).join('')}
+    </div><div data-editor></div>`
+  const editor=host.querySelector('[data-editor]')
+  const tabs=host.querySelectorAll('[data-role]')
+  function tabsState(){
+    for(const b of tabs) {
+      const key=b.dataset.role
+      b.setAttribute('aria-pressed',key===active)
+      const value=key==='node'? '已设置 '+ctx.servers.filter(s=>s.node_domain).length+' / '+ctx.servers.length+' 台' :
+        (key==='panel' ? ctx.panelURL : ctx.baseURL) || '跟随当前访问地址'
+      b.querySelector('small').textContent=value
+      b.title=value
+    }
+  }
+  const certOptions=(sub=false)=>`<option value="">${sub?'使用反向代理或面板默认证书':ctx.listener?.https_address?'不使用独立 HTTPS 证书':'由反向代理提供 HTTPS / 主控使用 HTTP'}</option>`+
+    ctx.certs.map(c=>`<option value="${esc(c.name)}">${esc(c.name)} · ${esc(c.domain)}</option>`).join('')+
+    (!sub && ctx.tlsCertName && !ctx.certs.some(c=>c.name===ctx.tlsCertName)?`<option value="${esc(ctx.tlsCertName)}">当前证书已缺失</option>`:'')
+  function paint(){
+    tabsState()
+    const panel=active==='panel',node=active==='node'
+    if(node && !server()){
+      editor.innerHTML=`<div class="between"><p class="muted">先添加服务器，即可设置独立的节点访问域名。</p><a href="#/servers">添加服务器 ${icon('next')}</a></div>`
+      return
+    }
+    const [key,label,,placeholder]=roles.find(x=>x[0]===active)
+    const note=panel?'面板地址用于新生成的 Agent 安装命令。保存地址不会修改 DNS 或已有 Agent。':
+      node?'同台 VPS 的节点共用此域名，原始地址保持不变。仅发布已部署节点的订阅将在复核部署后更新。TLS 节点请同时核对证书和 SNI。':
+      ctx.listener?.https_cloudflare?'使用独立回源入口时，订阅与面板域名不同需勾选专用模式。请核对证书覆盖范围和源站规则，并在客户端更新地址。':
+      '修改链接后需在客户端更新地址。若使用反向代理，请保留原始 Host 并仅转发 /sub/ 路径，移除自定义路径前缀。'
+    editor.innerHTML=`<form class="stack" data-purpose="${key}">
+      <div class="binding-fields">
+        ${node?`<label>目标服务器<select name="server">${ctx.servers.map(s=>`<option value="${s.id}">${esc(s.name)} · ${esc(s.address || '未填地址')}</option>`).join('')}</select></label>`:''}
+        <label>${label}${node?'':' · HTTPS 地址'}<input autocomplete="off" name="address" value="${esc(address())}" placeholder="${placeholder}" spellcheck="false"></label>
+        ${panel?`<label>${ctx.listener?.https_address?'独立 HTTPS 证书':'主控服务证书'}<select name="tls">${certOptions()}</select></label>`:''}
+      </div>
+      ${panel?'<div data-listener></div>':''}
+      ${key==='subscription'?`<label class="row"><input type="checkbox" name="only" ${ctx.subscriptionOnly?'checked':''}>订阅专用域名，仅开放 /sub/，隐藏面板和管理接口</label>
+      <div data-subcert hidden>
+        <label>订阅服务证书（可选）<select name="subscription_cert">${certOptions(true)}</select></label>
+        <small class="muted">需先配置面板 HTTPS 证书，订阅证书按 SNI 自动切换。由反向代理处理 HTTPS 时留空。</small>
+      </div>`:''}
+      <p class="muted">${note}</p>
+      <div class="between"><div class="row">
+        <button type="submit" class="pri">保存${label}</button>
+        <button type="button" data-dns>查询 DNS</button>
+        <button type="button" data-clear>恢复默认</button>
+      </div>${node?`<a href="#/inbounds/${serverID}">核对节点 ${icon('next')}</a>`:panel?'':'<a href="#/subs">我的订阅 '+icon('next')+'</a>'}</div>
+      <p class="error" role="alert" hidden></p>
+    </form>`
+    const f=editor.querySelector('form'), {address:field,tls,server:sel,only,subscription_cert:subcert}=f.elements
+    const error=f.querySelector('.error')
+    function fail(message){error.textContent=message; error.hidden=!message}
+    const updateStatus=()=>{
+      if(tls) f.querySelector('[data-listener]').innerHTML=listenerView(ctx.listener,tls.value,field.value.trim())
+    }
+    if(tls) {
+      tls.value=ctx.tlsCertName || ''
+      tls.onchange=updateStatus
+      updateStatus()
+    }
+    if(only) {
+      subcert.value=ctx.subCertName || ''
+      only.onchange=()=>{f.querySelector('[data-subcert]').hidden=!only.checked}
+      only.onchange()
+    }
+    if(sel) {
+      sel.value=serverID
+      sel.onchange=()=>{serverID=Number(sel.value); paint()}
+    }
+    function cleanRoute(){
+      if(node || !field.value.includes('#/'))return
+      const base=field.value.split('#/')[0].trim().replace(/\/$/,'')
+      if(!base)return
+      field.value=base
+      toast('已去掉页面导航路径，请核对地址后保存')
+    }
+    const value=()=>{
+      cleanRoute()
+      const raw=field.value.trim()
+      return node ? raw : asURL(raw)
+    }
+    field.oninput=event=>{
+      if(event.inputType==='insertFromPaste')cleanRoute()
+      fail('')
+      updateStatus()
+    }
+    field.onchange=cleanRoute
+    f.querySelector('[data-clear]').onclick=()=>{
+      field.value=''
+      if(only){only.checked=false;subcert.value='';only.onchange()}
+      updateStatus()
+      field.focus()
+      fail('')
+    }
+    f.querySelector('[data-dns]').onclick=()=>{
+      cleanRoute()
+      const detail=bindingTarget(host)
+      if(!detail)return fail('请先填写要查询的完整域名')
+      fail('')
+      host.dispatchEvent(new CustomEvent('pick-dns',{detail}))
+    }
+    f.onsubmit=async event=>{
+      event.preventDefault()
+      const url=value(),target=server(),newCert=tls?.value
+      const changeCert=panel && newCert!==(ctx.tlsCertName||'')
+      if(only && ctx.subscriptionOnly && (!only.checked || url!==ctx.baseURL) &&
+        !confirm('旧订阅域名可能重新显示管理页面。请确认已移除旧解析或限制反向代理，再保存。'))return
+      if(changeCert && !confirmTLS(ctx.listener,newCert))return
+      if(node && target.node_domain!==url && !confirm('更新「'+target.name+'」的节点域名？当前草稿订阅会直接更新，已部署版需要复核部署。'))return
+      fail('')
+      const controls=host.querySelectorAll('button,input,select')
+      controls.forEach(b=>b.disabled=true)
+      try {
+        const [path,body]=node?['servers/'+target.id+'/domain',{domain:url}]:
+          panel?['domains/panel',{panel_url:url,tls_cert_name:newCert}]:
+            ['subscriptions/base-url',{base_url:url,subscription_only:only.checked,subscription_tls_cert:only.checked?subcert.value:''}]
+        const saved=await api('/api/'+path,{method:'PUT',body})
+        if(node)target.node_domain=saved.node_domain
+        else if(panel){ctx.panelURL=saved.panel_url;ctx.tlsCertName=saved.tls_cert_name;ctx.listener=saved.listener || ctx.listener}
+        else {ctx.baseURL=saved.base_url;ctx.subscriptionOnly=saved.subscription_only;ctx.subCertName=saved.subscription_tls_cert}
+        toast(changeCert?tlsSaved(ctx.listener,newCert):'已保存'+label+'，DNS 记录未改动')
+        paint()
+      }catch(e){fail(e.message)}
+      finally{controls.forEach(b=>b.disabled=false)}
+    }
+  }
+  for(const b of tabs)b.onclick=()=>{active=b.dataset.role;paint()}
+  host.addEventListener('pick-domain',({detail})=>{
+    const field=host.querySelector('input[name=address]')
+    if(!field)return toast('请先添加服务器')
+    let suffix=''
+    if(active!=='node' && field.value.trim()) {
+      try {
+        const raw=asURL(field.value.trim())
+        const old=new URL(raw)
+        const port=old.port || portOf(raw.split('://')[1]?.split(/[/?#]/)[0])
+        suffix=(port?':'+port:'')+(active==='subscription' && old.pathname!=='/'?old.pathname:'')
+      } catch {}
+    }
+    field.value=(active==='node'?'':'https://')+detail.domain+suffix
+    field.dispatchEvent(new Event('input'))
+    field.focus()
+    toast('已填入'+roles.find(x=>x[0]===active)[1]+'，请核对后保存')
+  })
+  host.addEventListener('certificates-changed',()=>{
+    for(const tls of host.querySelectorAll('select[name=tls],select[name=subscription_cert]')){
+      const value=tls.value
+      tls.innerHTML=certOptions(tls.name==='subscription_cert')
+      tls.value=value
+    }
+  })
+  paint()
+}

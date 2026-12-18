@@ -84,7 +84,7 @@ func Loon(entries []Entry) []byte {
 			if s.Security == "tls" {
 				l += "over-tls=true, tls-name=" + dstr(s.SNI, host) + ", "
 			}
-			l += "skip-cert-verify=true"
+			l += "skip-cert-verify=false"
 			lines = append(lines, l)
 		case "vless":
 			l := fmt.Sprintf("%s = vless, %s, %d, %s, transport=%s, ", e.Label, host, s.Port, s.UUID, dstr(s.Transport, "tcp"))
@@ -100,10 +100,10 @@ func Loon(entries []Entry) []byte {
 			if s.Flow != "" {
 				l += "flow=" + s.Flow + ", "
 			}
-			l += "skip-cert-verify=true"
+			l += "skip-cert-verify=false"
 			lines = append(lines, l)
 		case "trojan":
-			lines = append(lines, fmt.Sprintf("%s = trojan, %s, %d, %s, sni=%s, skip-cert-verify=true", e.Label, host, s.Port, s.Password, dstr(s.SNI, host)))
+			lines = append(lines, fmt.Sprintf("%s = trojan, %s, %d, %s, sni=%s, skip-cert-verify=false", e.Label, host, s.Port, s.Password, dstr(s.SNI, host)))
 		case "shadowsocks":
 			lines = append(lines, fmt.Sprintf("%s = Shadowsocks, %s, %d, %s, %s, udp=true", e.Label, host, s.Port, dstr(s.Method, "2022-blake3-aes-128-gcm"), s.Password))
 		default:
@@ -170,7 +170,19 @@ func joinNames(entries []Entry) string {
 
 // Render 按 format 输出订阅内容与 Content-Type
 func Render(entries []Entry, name, format string) ([]byte, string) {
-	switch strings.ToLower(format) {
+	format = strings.ToLower(format)
+	switch format {
+	case "surge", "loon", "qx", "quantumultx":
+		// Older per-user exports bypass the personal subscription preview.
+		supported := make([]Entry, 0, len(entries))
+		for _, e := range entries {
+			if Supports(e, format) {
+				supported = append(supported, e)
+			}
+		}
+		entries = supported
+	}
+	switch format {
 	case "clash", "mihomo", "clash-meta", "stash", "yaml":
 		return Clash(entries, name), "text/yaml; charset=utf-8"
 	case "singbox", "sing-box":

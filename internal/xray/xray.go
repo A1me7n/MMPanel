@@ -12,29 +12,29 @@ import (
 
 // InboundSpec 是生成 xray 配置 / 分享链接用的统一入参
 type InboundSpec struct {
-	Name      string `json:"name"`
-	Protocol  string `json:"protocol"`  // vless / vmess / trojan / shadowsocks
-	Port      int    `json:"port"`
-	Transport string `json:"transport"` // tcp / ws
-	Security  string `json:"security"`  // none / tls / reality
-	UUID      string `json:"uuid,omitempty"`
-	Flow      string `json:"flow,omitempty"`
-	Path      string `json:"path,omitempty"`
-	Host      string `json:"host,omitempty"`
-	SNI       string `json:"sni,omitempty"`
-	PrivateKey string `json:"private_key,omitempty"` // reality 私钥
-	PublicKey  string `json:"public_key,omitempty"`  // reality 公钥（下发给客户端）
-	ShortID   string `json:"short_id,omitempty"`
-	ServerName string `json:"server_name,omitempty"` // reality serverNames
-	Target    string `json:"target,omitempty"`       // reality target e.g. www.microsoft.com:443
-	Password  string `json:"password,omitempty"`     // trojan / ss
-	Username  string `json:"username,omitempty"`     // socks 用户名
-	Method    string `json:"method,omitempty"`       // ss 加密方式
-	Mode      string `json:"mode,omitempty"`         // xhttp mode
-	CertName  string `json:"cert_name,omitempty"`    // tls 用的证书名（证书库里）
-	ClientPrivateKey string `json:"client_private_key,omitempty"` // wireguard 客户端私钥
-	ServerPublicKey  string `json:"server_public_key,omitempty"`  // wireguard 服务端公钥
-	Clients   []Client `json:"clients,omitempty"`   // 额外用户（多用户）
+	Name             string   `json:"name"`
+	Protocol         string   `json:"protocol"` // vless / vmess / trojan / shadowsocks
+	Port             int      `json:"port"`
+	Transport        string   `json:"transport"` // tcp / ws
+	Security         string   `json:"security"`  // none / tls / reality
+	UUID             string   `json:"uuid,omitempty"`
+	Flow             string   `json:"flow,omitempty"`
+	Path             string   `json:"path,omitempty"`
+	Host             string   `json:"host,omitempty"`
+	SNI              string   `json:"sni,omitempty"`
+	PrivateKey       string   `json:"private_key,omitempty"` // reality 私钥
+	PublicKey        string   `json:"public_key,omitempty"`  // reality 公钥（下发给客户端）
+	ShortID          string   `json:"short_id,omitempty"`
+	ServerName       string   `json:"server_name,omitempty"`        // reality serverNames
+	Target           string   `json:"target,omitempty"`             // reality target e.g. www.microsoft.com:443
+	Password         string   `json:"password,omitempty"`           // trojan / ss
+	Username         string   `json:"username,omitempty"`           // socks 用户名
+	Method           string   `json:"method,omitempty"`             // ss 加密方式
+	Mode             string   `json:"mode,omitempty"`               // xhttp mode
+	CertName         string   `json:"cert_name,omitempty"`          // tls 用的证书名（证书库里）
+	ClientPrivateKey string   `json:"client_private_key,omitempty"` // wireguard 客户端私钥
+	ServerPublicKey  string   `json:"server_public_key,omitempty"`  // wireguard 服务端公钥
+	Clients          []Client `json:"clients,omitempty"`            // 额外用户（多用户）
 }
 
 // Client 入站下的一个用户
@@ -56,9 +56,9 @@ func BuildConfig(inbounds []InboundSpec) map[string]any {
 		"protocol": "dokodemo-door", "settings": map[string]any{"address": "127.0.0.1"},
 	})
 	return map[string]any{
-		"log": map[string]any{"loglevel": "warning"},
+		"log":   map[string]any{"loglevel": "warning"},
 		"stats": map[string]any{},
-		"api": map[string]any{"tag": "api", "services": []string{"HandlerService", "StatsService"}},
+		"api":   map[string]any{"tag": "api", "services": []string{"HandlerService", "StatsService"}},
 		"policy": map[string]any{
 			"levels": map[string]any{
 				"0": map[string]any{
@@ -71,7 +71,7 @@ func BuildConfig(inbounds []InboundSpec) map[string]any {
 				"statsInboundDownlink": true,
 			},
 		},
-		"inbounds":  ins,
+		"inbounds": ins,
 		"outbounds": []any{
 			map[string]any{"tag": "direct", "protocol": "freedom"},
 			map[string]any{"tag": "block", "protocol": "blackhole"},
@@ -171,7 +171,7 @@ func buildInbound(s InboundSpec) map[string]any {
 	}
 	if s.Transport == "ws" {
 		stream["wsSettings"] = map[string]any{
-			"path": defaultStr(s.Path, "/"),
+			"path":    defaultStr(s.Path, "/"),
 			"headers": map[string]any{"Host": s.Host},
 		}
 	}
@@ -217,6 +217,9 @@ func ShareLink(s InboundSpec, addr, label string) string {
 		case "tls":
 			q.Set("security", "tls")
 			q.Set("sni", s.SNI)
+			if s.Flow != "" {
+				q.Set("flow", s.Flow)
+			}
 		}
 		if s.Transport == "ws" || s.Transport == "xhttp" {
 			q.Set("path", defaultStr(s.Path, "/"))
@@ -231,7 +234,7 @@ func ShareLink(s InboundSpec, addr, label string) string {
 	case "vmess":
 		o := map[string]any{
 			"v": "2", "ps": label, "add": addr, "port": fmt.Sprint(s.Port),
-			"id": s.UUID, "aid": "0", "scy": "auto",
+			"id": s.UUID, "aid": "0", "scy": "aes-128-gcm",
 			"net": defaultStr(s.Transport, "tcp"), "type": "none",
 			"host": s.Host, "path": defaultStr(s.Path, "/"),
 			"tls": tlsFlag(s.Security), "sni": s.SNI,
@@ -255,7 +258,7 @@ func ShareLink(s InboundSpec, addr, label string) string {
 	case "socks":
 		cred := ""
 		if s.Username != "" {
-			cred = base64.RawURLEncoding.EncodeToString([]byte(s.Username + ":" + s.Password)) + "@"
+			cred = base64.RawURLEncoding.EncodeToString([]byte(s.Username+":"+s.Password)) + "@"
 		}
 		return fmt.Sprintf("socks://%s%s:%d#%s", cred, addr, s.Port, url.PathEscape(label))
 	case "snell", "snell5":
@@ -317,7 +320,7 @@ func ClashProxy(s InboundSpec, addr, label string) map[string]any {
 	case "vmess":
 		p := map[string]any{
 			"name": label, "type": "vmess", "server": addr, "port": s.Port,
-			"uuid": s.UUID, "alterId": 0, "cipher": "auto", "udp": true,
+			"uuid": s.UUID, "alterId": 0, "cipher": "aes-128-gcm", "udp": true,
 			"network": defaultStr(s.Transport, "tcp"),
 		}
 		if s.Security == "tls" {
@@ -369,6 +372,9 @@ func ClashProxy(s InboundSpec, addr, label string) map[string]any {
 
 // SingBoxOutbound 生成 sing-box outbounds 项
 func SingBoxOutbound(s InboundSpec, addr, label string) map[string]any {
+	if s.Transport == "xhttp" {
+		return nil
+	}
 	if label == "" {
 		label = s.Name
 	}
@@ -391,12 +397,9 @@ func SingBoxOutbound(s InboundSpec, addr, label string) map[string]any {
 		if s.Transport == "ws" {
 			o["transport"] = map[string]any{"type": "ws", "path": defaultStr(s.Path, "/"), "headers": map[string]any{"Host": s.Host}}
 		}
-		if s.Transport == "xhttp" {
-			return nil // sing-box 不支持 xhttp
-		}
 		return o
 	case "vmess":
-		o := map[string]any{"type": "vmess", "tag": label, "server": addr, "server_port": s.Port, "uuid": s.UUID, "security": "auto"}
+		o := map[string]any{"type": "vmess", "tag": label, "server": addr, "server_port": s.Port, "uuid": s.UUID, "security": "aes-128-gcm"}
 		if s.Security == "tls" {
 			o["tls"] = map[string]any{"enabled": true, "server_name": s.SNI}
 		}
@@ -439,6 +442,21 @@ func RandomShortID() string {
 	b := make([]byte, 4)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+func ShadowsocksPassword(method string) string {
+	var n int
+	switch method {
+	case "2022-blake3-aes-128-gcm":
+		n = 16
+	case "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305":
+		n = 32
+	default:
+		return RandomPassword()
+	}
+	buf := make([]byte, n)
+	_, _ = rand.Read(buf)
+	return base64.StdEncoding.EncodeToString(buf)
 }
 
 func RandomPassword() string {

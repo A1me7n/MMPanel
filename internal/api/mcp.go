@@ -50,7 +50,7 @@ func (a *API) hMCP(w http.ResponseWriter, r *http.Request) {
 		res["result"] = map[string]any{
 			"protocolVersion": "2024-11-05",
 			"capabilities":    map[string]any{"tools": map[string]any{}},
-			"serverInfo":      map[string]any{"name": "mmpanel", "version": "0.2.0"},
+			"serverInfo":      map[string]any{"name": "mmpanel", "version": Version},
 		}
 	case "notifications/initialized":
 		writeJSON(w, map[string]any{"jsonrpc": "2.0"})

@@ -117,13 +117,17 @@ func totpCode(secret string, counter uint64) string {
 }
 
 func totpVerify(secret, code string) bool {
+	return totpVerifyAt(secret, code, time.Now())
+}
+
+func totpVerifyAt(secret, code string, now time.Time) bool {
 	code = strings.TrimSpace(code)
-	if len(code) != 6 || secret == "" {
+	if len(code) != 6 || strings.TrimSpace(secret) == "" {
 		return false
 	}
-	c := uint64(time.Now().Unix() / 30)
-	for _, d := range []int64{-1, 0, 1} {
-		want := totpCode(secret, c+uint64(d+1))
+	c := now.Unix() / 30
+	for counter := max(0, c-1); counter <= c+1; counter++ {
+		want := totpCode(secret, uint64(counter))
 		if want != "" && subtle.ConstantTimeCompare([]byte(want), []byte(code)) == 1 {
 			return true
 		}
@@ -137,18 +141,49 @@ func newTOTPSecret() string {
 	return base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b[:])
 }
 
+func (a *API) canEnrollTOTP(w http.ResponseWriter) bool {
+	secret, err := a.st.ReadSetting("totp_secret")
+	if err != nil {
+		writeErr(w, 500, "无法读取两步验证设置")
+		return false
+	}
+	if secret != "" {
+		writeErr(w, http.StatusConflict, "已启用两步验证，请先用当前验证码停用")
+		return false
+	}
+	return true
+}
+
 // hTOTPSetup 生成待验证的 TOTP 密钥
 func (a *API) hTOTPSetup(w http.ResponseWriter, r *http.Request) {
+	a.totpMu.Lock()
+	defer a.totpMu.Unlock()
+	if !a.canEnrollTOTP(w) {
+		return
+	}
 	secret := newTOTPSecret()
-	_ = a.st.SetSetting("totp_pending", secret)
+	if err := a.st.SetSetting("totp_pending", secret); err != nil {
+		writeErr(w, 500, "保存待验证密钥失败")
+		return
+	}
 	issuer := url.QueryEscape("MMPanel")
 	otpauth := fmt.Sprintf("otpauth://totp/%s:admin?secret=%s&issuer=%s", issuer, secret, issuer)
 	writeJSON(w, map[string]any{"ok": true, "secret": secret, "otpauth": otpauth})
 }
 
 func (a *API) hTOTPEnable(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Code string `json:"code"` }
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	a.totpMu.Lock()
+	defer a.totpMu.Unlock()
+	if !a.canEnrollTOTP(w) {
+		return
+	}
 	pending := a.st.GetSetting("totp_pending")
 	if pending == "" {
 		writeErr(w, 400, "先调用 setup 拿密钥")
@@ -158,19 +193,31 @@ func (a *API) hTOTPEnable(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "验证码不对")
 		return
 	}
-	_ = a.st.SetSetting("totp_secret", pending)
-	_ = a.st.SetSetting("totp_pending", "")
+	if err := a.st.SetSettings(map[string]string{"totp_secret": pending, "totp_pending": ""}); err != nil {
+		writeErr(w, 500, "启用两步验证失败")
+		return
+	}
 	writeJSON(w, map[string]any{"ok": true})
 }
 
 func (a *API) hTOTPDisable(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Code string `json:"code"` }
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, "请求格式错误")
+		return
+	}
+	a.totpMu.Lock()
+	defer a.totpMu.Unlock()
 	if !totpVerify(a.st.GetSetting("totp_secret"), req.Code) {
 		writeErr(w, 400, "验证码不对")
 		return
 	}
-	_ = a.st.SetSetting("totp_secret", "")
+	if err := a.st.SetSettings(map[string]string{"totp_secret": "", "totp_pending": ""}); err != nil {
+		writeErr(w, 500, "停用两步验证失败")
+		return
+	}
 	writeJSON(w, map[string]any{"ok": true})
 }
 

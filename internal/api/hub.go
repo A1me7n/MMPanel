@@ -2,25 +2,29 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"mmpanel/internal/monitor"
 )
 
 // ---- 主控 ⇄ Agent 消息 ----
 
 type msgIn struct {
-	Type        string                       `json:"type"` // hello / result / status / traffic
-	ID          string                       `json:"id"`
-	Version     string                       `json:"version"`
-	OK          bool                         `json:"ok"`
-	Msg         string                       `json:"msg"`
-	XrayRunning bool                         `json:"xray_running"`
-	Traffic     map[string]map[string]int64  `json:"traffic"`
-	Cert        string                       `json:"cert"`
-	Key         string                       `json:"key"`
-	Raw         json.RawMessage              `json:"-"`
+	MonitorOnly bool                        `json:"monitor_only"`
+	Sample      *monitor.Sample             `json:"sample"`
+	Type        string                      `json:"type"` // hello / result / status / traffic
+	ID          string                      `json:"id"`
+	Version     string                      `json:"version"`
+	OK          bool                        `json:"ok"`
+	Msg         string                      `json:"msg"`
+	XrayRunning bool                        `json:"xray_running"`
+	Traffic     map[string]map[string]int64 `json:"traffic"`
+	Cert        string                      `json:"cert"`
+	Key         string                      `json:"key"`
+	Raw         json.RawMessage             `json:"-"`
 }
 
 type fileSpec struct {
@@ -30,10 +34,10 @@ type fileSpec struct {
 }
 
 type msgOut struct {
-	Type    string     `json:"type"` // apply / status / traffic / acme-http
-	ID      string     `json:"id"`
-	Domain  string     `json:"domain,omitempty"`
-	Email   string     `json:"email,omitempty"`
+	Type      string            `json:"type"` // apply / status / traffic / acme-http
+	ID        string            `json:"id"`
+	Domain    string            `json:"domain,omitempty"`
+	Email     string            `json:"email,omitempty"`
 	Config    any               `json:"config,omitempty"`
 	SingBox   any               `json:"singbox,omitempty"`
 	WireGuard map[string]string `json:"wireguard,omitempty"`
@@ -42,16 +46,22 @@ type msgOut struct {
 }
 
 type agentConn struct {
-	srvID   int64
-	conn    *websocket.Conn
-	writeMu sync.Mutex
-	mu      sync.Mutex
-	pending map[string]chan msgIn
-	ver     string
-	xrayOn  bool
+	srvID       int64
+	conn        *websocket.Conn
+	writeMu     sync.Mutex
+	mu          sync.Mutex
+	pending     map[string]chan msgIn
+	monitorOnly bool
+	rtt         time.Duration
+	pongAt      time.Time
+	sentPing    time.Time
+	samples     []monitor.Sample
 }
 
 func (a *agentConn) write(v any) error {
+	if a.readOnly() {
+		return fmt.Errorf("节点处于仅监控模式")
+	}
 	a.writeMu.Lock()
 	defer a.writeMu.Unlock()
 	_ = a.conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
@@ -177,12 +187,14 @@ func (h *Hub) Set(c *agentConn) {
 	}
 }
 
-func (h *Hub) Del(srvID int64, c *agentConn) {
+func (h *Hub) Del(srvID int64, c *agentConn) bool {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	if cur, ok := h.conns[srvID]; ok && cur == c {
 		delete(h.conns, srvID)
+		return true
 	}
-	h.mu.Unlock()
+	return false
 }
 
 func (h *Hub) Get(srvID int64) *agentConn {

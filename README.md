@@ -1,170 +1,181 @@
-# MMPanel · Xray 多服务器管理与订阅系统
+# MMPanel · 0.13.0
 
-参考「妙妙屋X」的功能清单自研的 **Master-Agent 架构** Xray 面板：
-一台主控管所有节点服务器，网页上点几下就能创建入站、下发配置、签发订阅。
+MMPanel 是自托管的个人 VPS、节点和订阅管理面板。主控集中展示机器状态、历史曲线、部署变更和到期日。每台 Linux VPS 可以只上报系统指标，也可以交给主控管理节点和证书。
 
-> 纯 Go 单二进制（主控和 Agent 同一个程序），SQLite 存储，前端内嵌。
-> 不依赖 Docker / Node / PostgreSQL。
+**自用快速上手**请看 [从接入第一台 VPS 到更新固定订阅](docs/personal-panel.md)。单个管理员就能使用全部功能，无需注册、套餐或商业授权。
 
-## 功能（v0.7 已实现）
+**域名管理**支持分别设置面板、订阅和各台 VPS 的节点域名。参见 [Cloudflare 解析、域名绑定与证书管理](docs/domains.md)。订阅专用域名可限制为仅提供 `/sub/`，并选用独立的 HTTPS 证书。
 
-- **Master-Agent 架构**：Agent 通过 WebSocket 连回主控（自动重连），主控下发 Xray 配置、Agent 落盘 + 校验 + 重启
-- **服务器管理**：添加/删除/改地址、轮换 token、一键安装命令（curl 一条命令装 Agent）
-- **入站管理**：7 种协议
-  - xray 核心：VLESS（含 REALITY）/ VMess / Trojan / Shadowsocks / **SOCKS5**；传输 tcp / ws / **xhttp**（vless/vmess+reality/xhttp）
-  - sing-box 核心：**Hysteria2** / **AnyTLS** / **TUIC**（bbr + h3，证书来自证书库）
-  - 内核 WireGuard：生成 `/etc/wireguard/wg-<name>.conf`（含 iptables NAT 规则），Agent 用 `wg-quick up` 拉起
-  - 外部进程（agent 托管二进制 + systemd unit）：**Snell v4 / Snell v5**（snell-server）、**Snell+ShadowTLS**（shadow-tls v3 前置 + snell 后端）
-  - **Cloudflare 一键签证书**：设置里存 CF API Token（Zone:Read + DNS:Edit），证书页点一下走 DNS-01 签发 + 自动续期
-  - 协议决定核心（自动），部署时同时下发 xray 配置、sing-box 配置、wireguard 配置和证书文件
-- **Xray 配置自动生成**：stats、sniffing、geoip:private 阻断、freedom/blackhole 出站
-- **订阅**：一个订阅对应一组入站；三种格式自动识别（Clash/mihomo YAML、V2Ray base64、sing-box JSON）
-- **Web UI**：登录 / 概览 / 服务器 / 入站 / 订阅 / 证书 / 设置
-- **改密**：`POST /api/password`（旧密码校验，改完失效旧会话）
-- **证书**：上传 PEM 或 ACME DNS-01 自动申请（Cloudflare / 阿里云 / 腾讯云 / Namesilo）；tls 入站按证书名引用，部署时自动下发到节点 `/usr/local/etc/xray/certs/<name>.crt|.key`
-- **流量统计**：生成的 xray 配置自带 api inbound（127.0.0.1:10085），主控每 60s 让 Agent 跑 `xray api statsquery -reset`，按入站累加 up/down；订阅响应头带 `Subscription-Userinfo`（含流量上限与到期）
-- **订阅配额/到期**：创建订阅时可填 流量上限(GB) 与 到期日
-- **Telegram 通知**：服务器上下线、证书 7 天内到期 → 发 TG 消息（设置页配置 bot token/chat id，可发测试消息）
-- **MCP 接口**：`POST /mcp` JSON-RPC 2.0，`Authorization: Bearer <mcp_token>`；9 个工具（overview/list_servers/list_inbounds/create_inbound/deploy_server/deploy_inbound/poll_traffic/list_certs/create_subscription）
-- **用户/套餐**：用户名 + 自动 UUID/密码，可设 流量上限/到期日/节点范围；该用户会作为额外 client 注入所选入站（email `u-<name>@mmpanel`），有自己的订阅 `/sub/u/<uuid>`；到期或超额自动停用 + 下发 + TG 通知
-- **订阅 6 种格式**：Clash/mihomo/stash、V2Ray(base64)、sing-box、Surge、Loon、QuantumultX；按 `?format=` 或 UA 自动识别（Surge/Loon/Quantumult/stash 都认）；Surge/Loon/QX 三种按公开语法生成，**还没用真实客户端验证过**
-- **订阅过期/超额拦截**：`/sub/<token>` 命中过期或超额返回 403
-- **证书三种拿法**：① 上传 PEM；② DNS-01（Cloudflare/阿里/腾讯/Namesilo，域名证书）；③ **HTTP-01 节点申请**（`POST /api/certs/acme-http`，或证书页「用节点申请」）—— 节点临时占 80 端口，支持 **IP 证书**（Let's Encrypt `shortlived` profile，约 6 天，到期前 2 天自动续）
-- **ACME 自动续期**：每天检查 `source=acme` 证书，到期前 15 天内自动重签并下发到引用它的服务器（凭据存本地 sqlite `acme_meta` 表）
-- **sing-box / WireGuard 流量计数**：agent 每 300ms 轮询 sing-box 的 Clash API（`/connections` + 全局 upload/download 总量）按入站归属；WireGuard 读 `wg show transfer`。这样 hysteria2/anytls/wg 也进流量日账了（sing-box 用户无 per-user 计数，只有入站级）
-- **用户流量周期重置**：用户可设 `cycle_days`，到期自动清零用量并恢复启用（在 60s 轮询里检查）
-- **登录安全**：每次登录成功/失败写 `security_events`；同一 IP 10 分钟内失败 5 次自动封禁 10 分钟（`ip_bans`，可手动解封），并走通知
-- **延迟测速**：服务器页「测延迟」→ 主控对本机到每个入站端口做 3 次 TCP 握手测 RTT
-- **流量日账**：按天按用户/入站落库（`traffic_daily`），「流量」页看近 7/30/90 天柱状图 + 用户/入站排行
-- **订阅模板**：Clash 模板 YAML 存库，占位符 `{{proxies}}`/`{{proxy-groups}}`/`{{rules}}`/`{{name}}`，可设为默认；「模板」页编辑
-- **日志**：读 journald 的 mmpanel 日志（最近 N 行 / 下载 2000 行）
-- **备份/恢复**：`GET /api/backup/download`（`VACUUM INTO` 导出一致的 SQLite 快照），`POST /api/backup/restore` 上传后替换并自动重启
-- **Webhook 通知**：除 TG 外，可填 webhook URL（POST JSON，含 text/content/msgtype）
-- **TOTP 两步验证**：`/api/2fa/setup → enable → 登录带 code`；设置页可用
-- **HTTPS**：设置页填 `tls_cert_name` → 重启主控即用该证书起 TLS（每次握手实时从证书库读，续期自动生效）；也可以走 Cloudflare Tunnel
+主控和 Agent 共用一个 Go 二进制文件。主控内嵌网页，用 SQLite 存储数据。Agent 主动通过 WebSocket 连接主控，节点无需为监控单独开放入站端口。
 
-## 快速开始（主控）
+## 一键安装
+
+在支持 systemd 的 Linux 上使用已获私有仓库访问权的 GitHub SSH 身份，进入没有同名目录的路径后执行。
 
 ```bash
-# 编译
+git clone --depth 1 git@github.com:A1me7n/MMPanel.git && cd MMPanel && sudo bash ./install.sh
+```
+
+新安装默认仅监听主机本地 `127.0.0.1:12889`。在 VPS 上执行 `sudo journalctl -u mmpanel -n 30 --no-pager` 查看首次登录信息。没有 GitHub 凭据的 VPS 可以使用自包含的离线包。详见[安装、升级与回退](docs/install.md)和[项目现状与验证范围](docs/readiness.md)。
+
+## 启动主控
+
+从源码构建需要 Go 1.26.0 或更高版本，首次构建需下载模块。以下命令在 Linux 的项目根目录执行。无需安装 Node.js 或独立数据库。
+
+```bash
+go build -trimpath -o bin/mmpanel ./cmd/mmpanel
+./bin/mmpanel -bind 127.0.0.1 -port 12889 -data ./data -admin admin
+```
+
+1. 在主控本机打开 [管理面板](http://127.0.0.1:12889/)。远程试用可先通过 SSH 将本地端口转发到主控的 `127.0.0.1:12889`。
+2. 空数据库首次启动时，终端会输出随机管理员密码。登录后点击侧栏的「管理员」修改密码，重新登录，在「系统设置」启用 TOTP 两步验证。
+3. 接入远程节点前，准备一个节点可达的 HTTPS 地址。在「域名管理 → 面板域名」保存该地址。未设置时，安装命令会根据访问面板的地址生成。
+
+| 参数 | 默认值 | 用途 |
+| --- | --- | --- |
+| `-bind` | 所有接口 | 监听地址，示例限制为仅本机 |
+| `-port` | `12889` | 主控 HTTP 或 HTTPS 端口 |
+| `-cloudflare-origin` | 关闭 | 独立 Cloudflare HTTPS 回源监听地址，需同时指定 `-bind 127.0.0.1` 或 `-bind ::1`。也可通过 `MMPANEL_CLOUDFLARE_ORIGIN` 环境变量设置。参见[回源设置](docs/domains.md#独立-cloudflare-回源入口) |
+| `-data` | `./data` | 存放 `mmpanel.db`，长期运行建议指定绝对路径 |
+| `-admin` | `admin` | 仅初始化管理员时生效，无法用来重置已有账号 |
+
+**公网部署请先配置 HTTPS。** 同机反向代理可保留上述回环地址，转发原始 `Host`、`Authorization` 和 `/agent/ws` 的 WebSocket 升级请求。由代理覆盖设置 `X-Forwarded-Proto` 和客户端 IP 头，限制其他来源直接访问后端。也可以在「证书管理」导入证书，在「系统设置」选择主控服务证书，配置所需监听地址，重启后通过 HTTPS 访问。
+
+也可用以下方式运行主控。请在启动前确认监听范围，同一数据库只运行一个主控实例。
+
+- 使用 **systemd** 时，在仓库根目录执行 `sudo bash ./install.sh --port 12889`。脚本使用 `/usr/local/bin/mmpanel`、`/opt/mmpanel/data` 和 `mmpanel.service`。通过 `sudo journalctl -u mmpanel -n 30 --no-pager` 查看启动记录。
+- 使用 **Docker Compose** 时，在干净的源码目录中执行 `docker compose up -d --build`，再用 `docker compose logs --tail 30 mmpanel` 查看日志。仓库配置使用宿主机网络，挂载 `./data` 到 `/app/data`。
+
+## 接入 VPS
+
+在「VPS 总览」或「服务器管理」点击「添加服务器」，填写名称、分组、到期日和备注。仅监控时可以留空地址，提供订阅时请填写客户端可达的节点 IP 或域名。
+
+| 接入方式 | 仅监控（默认） | 完整管理 |
+| --- | --- | --- |
+| 适用场景 | 查看现有 VPS 的运行状况 | 由主控管理节点服务 |
+| 安装脚本 | `/monitor.sh` | `/agent.sh` |
+| systemd 服务 | `mmpanel-monitor` | `mmpanel-agent` |
+| 运行方式 | `agent -monitor-only`，使用独立动态用户 | `agent`，需要写配置和管理服务的权限 |
+| 节点操作 | 只上报系统指标，拒绝执行管理命令 | 监控、配置下发、HTTP-01 证书申请和业务流量采集 |
+
+1. 点击「添加并获取安装命令」，或在已有服务器旁点击「安装」。选择一种模式，检查主控地址和脚本后，在对应节点上执行生成的命令。
+2. 自动安装要求节点为 Linux，具备 Bash、curl、sudo 和 systemd。脚本从 `/bin/mmpanel` 获取主控正在使用的程序，主控与节点需要相同的操作系统和 CPU 架构。跨架构部署时请从相同版本源码为节点单独构建。
+3. 回到面板确认服务器在线、接入模式正确，本版 Agent 版本为 `0.13.0`。Agent 首次采样建立计数基线，通常约 5 秒后显示首批指标。
+
+**安装命令包含专属令牌。** 每台 VPS 单独登记，同一令牌只运行一个 Agent。轮换令牌会断开原连接，需更新节点凭据并重启服务。切换模式时先停用原 Agent 服务，避免两个进程反复抢占连接。
+
+完整管理脚本会安装或替换 `/usr/local/bin/mmpanel-agent` 与 `mmpanel-agent.service`，尝试安装 Xray、sing-box 和 WireGuard 工具，并尝试开启 IPv4 转发。请先备份已有配置。仅监控脚本使用独立的 `/usr/local/bin/mmpanel-monitor`，不会安装这些组件。两种脚本分别通过 `/etc/mmpanel-agent.env` 和 `/etc/mmpanel-monitor.env` 向服务传入 `MMP_AGENT_TOKEN`。
+
+## 查看监控
+
+总览可切换卡片和列表，按名称、IP、备注搜索，按分组、在线状态或近期到期筛选。点击服务器名称查看详情。暂停页面刷新不会停止 Agent 采样。
+
+- **主机详情**展示 CPU、内存、Swap、系统负载、运行时间、操作系统、内核和架构。磁盘容量只统计根文件系统。
+- **网络**展示网卡累计收发字节、实时上下行速率和 TCP / UDP 在用套接字数。采样过滤回环和常见重复计数的虚拟接口。主控约每 15 秒通过 WebSocket Ping/Pong 测量到 Agent 的往返延迟，在历史曲线中显示有效样本的中位数和 P95。详情中的「测延迟」则从主控向入站端口发起 TCP 连接。
+- **历史曲线**可选最近 15 分钟、1 小时、24 小时或 7 天，较长区间会抽样显示。Agent 每 5 秒采样，主控按接收时间记录。每条连接在内存中保留最近 180 个点，约 15 分钟，重连后重新积累。每台服务器每分钟最多保存一个样本到 SQLite，保留 7 天。
+- **资源告警**通过 Telegram 或 Webhook 发送。在「系统设置」为 CPU、内存、磁盘设置整数百分比阈值，范围为 1–100，填 0 停用。主控每分钟检查一次，连续 3 次达到阈值时发送告警，连续 3 次低于阈值时发送恢复通知。
+
+## 完整管理功能
+
+「添加节点」提供日常直连、XHTTP 直连、域名接入、标准 TLS、UDP 线路五种[推荐方案](docs/personal-panel.md#如何选择节点)。也可自定义。面板会提示所选协议的端口、证书和客户端要求。提示只能反映已登记的节点，实际的主机监听、防火墙和云端规则需分别核对。
+
+在「节点管理」选择完整管理的 VPS，新增节点并保存草稿。一个节点对应一个入站。点击「复核部署」，检查变更、目标机器和最终配置，再确认下发。部署会重新生成整台服务器上已启用入站的配置，并可能重启相关服务。复核后若草稿变化，面板会要求重新核对。
+
+「运维中心」汇总离线、临期、部署失败与待核对项目，可查看近期部署和下载数据库备份。每台机器保留最近 10 条回执和最后一次成功的节点快照。上次成功表示收到了 Agent 的成功回执，无法保证网络可达，也不追踪绕过面板对远端配置的修改。移除 WireGuard 或独立进程时，请按提示核对实际接口和服务。
+
+| 节点组件 | 协议与限制 |
+| --- | --- |
+| Xray | VLESS、VMess、Trojan、Shadowsocks、SOCKS5。根据协议选择 TCP、WebSocket 或 XHTTP，VLESS 支持 REALITY |
+| sing-box | Hysteria2、AnyTLS、TUIC。使用 TLS 时请准备匹配的证书 |
+| WireGuard | 使用内核接口及 `wg-quick`，当前每个入站支持一个 peer |
+| 外部服务 | Snell v4、Snell v5、Snell + ShadowTLS。内置下载地址面向 Linux AMD64，组合模式还会占用相邻的下一端口 |
+
+### 用户、订阅和流量
+
+新建或轮换普通订阅时生成 192 位随机令牌。可为临时设备设置到期时间。普通和用户专属链接共用来源 IP 限流，同一窗口内 60 秒累计 12 次无效尝试后返回 429 并提示等待秒数。详见[订阅泄露与防护](docs/personal-panel.md#如何保护订阅链接)。
+
+- **我的订阅**通过 `/sub/{token}` 分发节点。新建时默认使用「已部署版」，可动态包含全部启用的节点，或手动选择固定名单。保存草稿或部署失败时沿用最后成功的版本。停用或删除会立即移出订阅，远端撤销需另行部署。切换为「当前草稿」后，编辑会直接影响订阅。支持格式预览、单独指定 Clash 模板、复制链接、本地生成二维码和主动轮换令牌。
+- **兼容旧数据**。旧订阅继续使用原令牌与草稿发布方式，可手动切换。用量按所含启用入站的累计流量计算，多个订阅可能共享统计。已有的到期或超额限制会使请求返回 403，已导入客户端的凭据仍可能有效。
+- **高级功能**内保留用户管理和 `/sub/u/{uuid}` 专属链接。创建用户、变更绑定或删除用户后，请重新部署所有受影响的服务器，包括移出的节点。
+- **订阅格式**按客户端自动识别，也可在链接末尾添加 `?format=clash`，参数值可选 `clash`、`v2ray`、`singbox`、`surge`、`loon` 或 `qx`。Clash 系列支持 YAML 模板，占位符为 `{{proxies}}`、`{{proxy-groups}}`、`{{rules}}` 和 `{{name}}`。各客户端支持的协议不同，分发前请实际导入验证。
+- **业务流量**由主控约每 60 秒向完整 Agent 拉取，与 VPS 网卡统计分开。「流量统计」提供近 7、30、90 天的入站日账和排行。用户超额、到期和周期重置也在此轮询中检查，离线节点需要恢复连接后确认配置已同步。
+- **用户流量统计**依赖 Xray 的用户计数。sing-box 根据 Clash API 分摊入站流量，WireGuard 按内核接口计数差值上报，Agent 重启间隔内的流量不计入。两者均不提供独立用户计数。Snell 等外部服务没有同等的流量采集。请勿把这些数据直接用于精确计费。
+
+### 证书与登录安全
+
+证书库支持上传 PEM、ACME DNS-01（Cloudflare、阿里云、腾讯云、NameSilo）和节点 HTTP-01（域名或 IP）。HTTP-01 需要完整管理节点在线，且外部可访问其临时监听的 TCP 80 端口。
+
+主控每 24 小时检查 ACME 证书。域名证书在剩余 15 天内尝试续期，短期 IP 证书在剩余 2 天内尝试续期。成功后会尝试向引用该证书的 TLS 入站重新下发。手动上传的证书需自行更新。证书和用户自动任务遇到没有成功记录、节点或地址有未确认修改、上次部署失败时会跳过下发，请及时人工复核并部署。
+
+「日志与安全」可查看登录事件和解除 IP 封禁。同一 IP 在 10 分钟内累计登录失败 5 次会被临时封禁 10 分钟。启用 TOTP 后，登录需输入验证器生成的 6 位动态码。
+
+## 升级、备份与回滚
+
+1. **备份**时在「系统设置」下载数据库快照，另存当前二进制文件、服务单元、启动参数、节点配置和反向代理配置。数据库含证书私钥、令牌和 DNS 凭据，请加密保存并限制访问。
+2. **升级主控**时用新版本重新构建，停止旧进程，替换程序，沿用原来的 `-data` 路径和监听参数启动。检查登录和服务器列表。旧 Agent 可继续连接，但不会上报新增的系统指标。
+3. **逐台升级 Agent** 时先选一台旧节点，保留原服务器记录和令牌。默认安装的机器可从「服务器管理 → 安装」重新获取原模式的命令并在节点上执行。已有完整 Agent 的机器请选择「完整管理」，无需再安装仅监控服务。确认新版本已连接并能显示指标后再升级其余节点。
+4. **回滚**时停止对应服务，换回备份的二进制和服务配置。若需回退数据库，将升级前快照另存为干净数据目录下的 `mmpanel.db`，用旧版本指向该目录启动。核对数据和节点后再恢复访问，保留升级后的目录以便排查。
+
+如需保留自定义服务单元，可只替换程序。以下示例使用 0.13.0 完整 Agent 的默认路径。先将与节点架构匹配、已核对来源和版本的新程序放在节点当前目录的 `./mmpanel`。旧版可能仍与主控共用同一个文件，请先用 `systemctl cat mmpanel-agent` 检查 `ExecStart`，避免误替换主控。
+
+```bash
+sudo install -m 0755 ./mmpanel /usr/local/bin/mmpanel-agent.new &&
+sudo cp -p /usr/local/bin/mmpanel-agent "/usr/local/bin/mmpanel-agent.bak-$(date +%Y%m%d-%H%M%S)" &&
+sudo mv /usr/local/bin/mmpanel-agent.new /usr/local/bin/mmpanel-agent &&
+sudo systemctl restart mmpanel-agent
+sudo journalctl -u mmpanel-agent -n 30 --no-pager
+```
+
+仅监控节点检查日志时使用 `mmpanel-monitor`。删除服务器记录会删除关联的入站和监控历史，节点上的服务需单独停用。
+
+**恢复建议** 请先停服，在隔离目录中验证备份并检查数据库完整性，再切换数据目录。旧版在线恢复接口有截断及 SQLite WAL 一致性风险，暂不建议用它恢复唯一实例。详见[待处理的风险](docs/readiness.md)。
+
+## 常用接口
+
+登录使用 `POST /api/login`，提交 JSON 字段 `username`、`password`，启用两步验证时携带 `code`。登录成功后保存 `mmp_s` Cookie。管理接口需要有效会话，调用方需检查 HTTP 状态码和响应的 `ok` 字段。
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | `/api/me`、`/api/overview` | 检查会话、资源数量 |
+| POST | `/api/password`、`/api/logout` | 改密、退出登录。改密须提交 `old` 和 `new`，成功后该账号的全部会话失效 |
+| GET | `/api/monitor` | 服务器状态、分组、最新指标和 CPU 趋势 |
+| GET | `/api/servers/{id}/metrics?range=15m` | 历史指标，支持 `15m`、`1h`、`24h`、`7d` |
+| PUT | `/api/servers/{id}/meta` | 更新 `group`、`note` 和 `expires_at` |
+| GET / POST | `/api/servers`、`/api/inbounds`、`/api/users`、`/api/subscriptions` | 列表和创建，路径追加 `/{id}` 后可用 PUT 编辑或 DELETE 删除 |
+| GET | `/api/servers/{id}/install`、`/api/servers/{id}/config` | 两种安装命令、配置预览 |
+| GET | `/api/deployments` | 各服务器的草稿版本、已部署版本、差异、警告和回执 |
+| POST | `/api/servers/{id}/deploy?version=…` | 传入配置预览的 `deployment.draft_version`，草稿已变化时返回 409。旧接口仍允许省略版本 |
+| GET | `/api/subscriptions/{id}/preview?format=clash` | 节点列表和输出内容。附加 `&nodes_only=1` 只读取节点摘要和流量 |
+| GET | `/api/subscriptions?summary=1` | 仅返回订阅元数据和短令牌订阅编号 `legacy_ids`，省略全部令牌 |
+| POST | `/api/subscriptions/{id}/link?format=v2ray` | 登录后获取一条订阅的当前链接 |
+| GET | `/api/subscriptions/{id}/qr?format=clash` | 主控生成的私有订阅二维码 |
+| GET | `/api/domains` | 面板、订阅地址及订阅专用模式 |
+| PUT | `/api/domains/panel`、`/api/servers/{id}/domain` | 保存面板 HTTPS 地址和服务证书、单台服务器的节点域名 |
+| PUT | `/api/subscriptions/base-url` | 设置 `base_url`、`subscription_only` 和可选的 `subscription_tls_cert` |
+| POST / DELETE | `/api/cf/token` | 验证并保存或解绑 Cloudflare 令牌 |
+| GET | `/api/cf/zones` | 查询授权区域 |
+| POST | `/api/cf/dns/preview`、`/api/cf/dns/apply` | 预览、确认创建或修改 A / AAAA 记录 |
+| POST | `/api/certs/cf` | 使用已连接的 Cloudflare 令牌签发 DNS-01 证书 |
+| POST | `/api/subscriptions/{id}/rotate` | 轮换订阅令牌，原链接立即失效 |
+| POST | `/api/servers/{id}/token`、`/api/servers/{id}/deploy`、`/api/servers/{id}/traffic` | 轮换令牌、部署、拉取业务流量 |
+| GET | `/api/traffic/daily?days=30` | 流量日账和排行 |
+| GET / POST | `/api/certs`、`/api/settings` | 读取证书列表或上传 PEM、读取或保存设置 |
+| POST | `/api/certs/acme`、`/api/certs/acme-http` | DNS-01、HTTP-01 签发证书 |
+| GET / POST | `/api/backup/download`、`/api/backup/restore` | 分别用于下载快照和上传恢复 |
+| GET | `/agent/ws` | Agent WebSocket，使用节点专属 Bearer 令牌 |
+| POST | `/mcp` | JSON-RPC 2.0，使用独立的 MCP Bearer 令牌，`tools/list` 可查可用工具 |
+
+订阅链接本身即为访问凭据，请勿公开。API 中流量上限使用字节，时间戳使用 Unix 秒。
+
+## 开发与测试
+
+```bash
+go test ./...
 go build -o bin/mmpanel ./cmd/mmpanel
-
-# 启动主控（首次启动会打印随机管理员密码）
-./bin/mmpanel -port 12889 -data ./data -admin admin
 ```
 
-打开 `http://主控IP:12889`，用打印出来的账号密码登录。
+程序入口位于 `cmd/mmpanel`。`internal/monitor` 负责 Linux 采集，`internal/api` 处理 HTTP 与 WebSocket，`internal/store` 管理 SQLite。`internal/xray`、`internal/sb` 和 `internal/sub` 负责配置与订阅转换。网页源码位于 `internal/web`，修改后需重新编译。
 
-## 接入一台节点服务器
+### Linux 隔离集成测试
 
-1. Web 上「服务器」→ 添加服务器（填名称 + 公网 IP）
-2. 点「安装」复制命令，在节点服务器（root）上执行：
-
-```bash
-curl -fsSL http://主控IP:12889/agent.sh | sudo bash -s -- --master http://主控IP:12889 --token <token>
-```
-
-脚本会：下载 agent 程序到 `/usr/local/bin/mmpanel` → 没有 xray 就调用 XTLS 官方脚本安装 →
-写 systemd `mmpanel-agent.service` → 启动。刷新主控即可看到该服务器 `online`。
-
-3. 「入站」→ 选服务器、协议、端口 → 添加入站 → 点「部署」下发到节点
-4. 「订阅」→ 填名称创建 → 拿到 `http://主控IP:12889/sub/<token>`：
-   - `?format=clash` / `v2ray` / `singbox`，不传按 User-Agent 自动判断
-
-## 接口速查
-
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| POST | `/api/login` | `{username,password}` → 种 cookie |
-| GET | `/api/overview` | 统计 |
-| GET/POST | `/api/servers` | 列表 / 新建 |
-| PUT/DELETE | `/api/servers/{id}` | 改 / 删 |
-| POST | `/api/servers/{id}/token` | 轮换 token |
-| GET | `/api/servers/{id}/install` | 返回安装命令 |
-| GET | `/api/servers/{id}/config` | 预览生成的 xray 配置 |
-| POST | `/api/servers/{id}/deploy` | 下发并重启 |
-| GET/POST | `/api/inbounds` | 列表 / 新建（自动补 uuid、reality 密钥、shortId） |
-| PUT/DELETE | `/api/inbounds/{id}` | 改 / 删 |
-| POST | `/api/inbounds/{id}/deploy` | 下发该入站所在服务器 |
-| GET/POST | `/api/subscriptions` | 列表 / 新建 |
-| PUT/DELETE | `/api/subscriptions/{id}` | 改 / 删 |
-| GET/POST | `/api/users` | 用户列表 / 新建（`name,traffic_limit,expire_at,inbound_ids`） |
-| PUT/DELETE | `/api/users/{id}` | 改 / 删用户 |
-| POST | `/api/users/{id}/deploy` | 下发该用户所属入站的服务器 |
-| GET | `/sub/{token}` | 公开订阅（clash/v2ray/singbox/surge/loon/qx） |
-| GET | `/sub/u/{uuid}` | 用户专属订阅 |
-| POST | `/api/password` | 改密码 `{old,new}` |
-| GET/POST | `/api/certs` | 证书列表 / 上传（`name,cert_pem,key_pem`） |
-| POST | `/api/certs/acme` | ACME 申请（`domain,email,provider,creds{}`） |
-| DELETE | `/api/certs/{id}` | 删证书 |
-| GET/POST | `/api/settings` | 通知/MCP 配置 |
-| POST | `/api/settings/test-notify` | 发 TG 测试消息 |
-| POST | `/api/servers/{id}/traffic` | 立即拉取该服务器流量 |
-| POST | `/mcp` | MCP（JSON-RPC 2.0，Bearer token） |
-| GET | `/agent/ws` | Agent WebSocket（`?token=`） |
-| GET | `/agent.sh` | Agent 一键安装脚本 |
-
-## 目录结构
-
-```
-cmd/mmpanel/main.go       主控 + agent 入口（同一二进制：`mmpanel` / `mmpanel agent`）
-internal/store/           SQLite（modernc.org/sqlite，纯 Go）
-internal/xray/            xray 配置生成 + 分享链接 + Clash/sing-box 出站转换
-internal/sub/             订阅格式（Clash YAML / V2Ray base64 / sing-box JSON）
-internal/api/             HTTP API + Agent WebSocket Hub
-internal/web/index.html   单页前端（go:embed）
-```
-
-## 路线图（待实现，按参考产品功能对齐）
-
-- [x] 改密码
-- [x] 证书：上传 + ACME（DNS-01）+ 下发到节点（**自动续期还没做**，目前手动再点一次申请）
-- [x] 流量统计：xray stats API 采集 → 入站流量，订阅配额/到期（**超额自动断网还没做**）
-- [x] Telegram 通知（上下线 / 证书将过期）
-- [x] MCP 接口
-- [x] 用户 / 套餐 / 专属订阅 / 到期与超额自动停用
-- [x] 订阅格式扩展到 6 种
-- [x] ACME 自动续期
-- [ ] 用户/套餐体系（流量、周期、限速、节点范围）、Telegram 绑定 + Mini App
-- [x] 更多协议：Hysteria2 / AnyTLS（sing-box）+ WireGuard（内核 wg-quick）；**Snell / Mieru / Miu 没做**（Snell 闭源分发、Mieru 有自己的客户端配置体系、Miu 是原产品自研协议）
-- [ ] 模板系统（V2 ACL4SSR → V3 mihomo）、12+ 客户端格式
-- [ ] 节点测速、限速器、端口转发 / 反向隧道 / XHTTP
-- [x] Webhook 通知
-- [x] 备份/恢复（下载/上传）
-- [x] 流量日账 + 仪表盘图
-- [x] 订阅模板（Clash）
-- [x] TOTP 两步验证
-- [x] 日志查看
-- [ ] SMTP 通知 / S3 备份
-- [ ] 过期/超额自动停用订阅
-
-## HTTPS（当前是明文 HTTP）
-
-主控默认明文监听 `:12889`。套 Cloudflare Tunnel（本机的 cloudflared 是 token 托管模式、本地改不了 ingress）：
-
-1. 打开 CF 面板 → Networks → Tunnels → 选中本机的隧道 → Configure → Public hostnames
-2. Add a public hostname：`panel.404.wiki` → Service `HTTP` → `127.0.0.1:12889`
-
-保存即生效（DNS 记录会自动建）。这样登录 cookie 才走 HTTPS。也可以自己在 nginx 上做 443 反代。
-
-## 已知限制（v0.7）
-
-- 节点申请证书期间会占用该节点 80 端口（几秒钟）
-- IP 证书有效期约 6 天，靠每天检查、剩 2 天时自动续；节点离线时续期会失败并告警
-
-- sing-box 入站有入站级流量计数（1s 轮询 Clash API），**没有用户级**计数 → sing-box 入站上挂的用户不参与配额判定
-- 周期重置、到期停用都是 60 秒轮询判定，不是精确到秒
-- 订阅模板只支持 Clash 格式（其它格式还是内置生成）
-- 没有套餐/周期体系、没有节点库、没有转发链/负载均衡/反隧道（自用暂时不做）
-
-- 流量统计只覆盖 xray 核心的入站（sing-box 官方 release 没有编译 v2ray_api，WireGuard 走内核没有计数）
-- WireGuard 只支持单 peer（多 peer 需要每个 peer 一个客户端公钥，目前接口没开放）
-- Snell / Mieru / Miu 三种协议未实现（原因见路线图）
-- Surge / Loon / QuantumultX 三种订阅格式是按公开语法生成的，没用真客户端验证过
-
-## 注意事项
-
-- 默认 REALITY target 是 `www.microsoft.com:443`，xray 会警告“可能提高被封概率”，生产建议换成自己的冷门目标域名
-- WS 传输在新版 xray 里已标 deprecated（建议 XHTTP），按需切换
-- 面板默认 HTTP 明文，公网部署请套 HTTPS（反代 / Cloudflare Tunnel）
-- 首次启动后请尽快修改管理员密码（v0.1 暂无改密界面，可删 `data/mmpanel.db` 重新初始化）
+具备命名空间权限的 Linux 测试机需安装 Xray、sing-box、Python 3、curl、OpenSSL、iproute2 和 util-linux。在仓库根目录编译后运行 `sudo sh tests/node-lab.sh "$PWD/bin/mmpanel"`。脚本使用独立网络、进程和挂载空间，在内存盘启动临时主控、Agent 和两个内核，以本地进程管理器代替宿主机 systemd。测试 13 组节点组合的订阅与回环传输（含 Xray 客户端读取 VLESS + XHTTP + REALITY 链接）、无效配置拒绝、停用、双域名 HTTPS 及订阅隔离。WireGuard 仅验证客户端配置，未建立内核隧道。该脚本不访问公网，无法验证外部线路、Cloudflare 实际授权或公网签发。

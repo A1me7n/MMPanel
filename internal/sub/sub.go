@@ -16,6 +16,32 @@ type Entry struct {
 	Label string           `json:"label"`
 }
 
+// Supports reports whether the selected renderer can emit a proxy for e.
+func Supports(e Entry, format string) bool {
+	switch format {
+	case "clash", "mihomo", "clash-meta", "stash", "yaml":
+		return xray.ClashProxy(e.Spec, e.Addr, e.Label) != nil || sb.ClashProxy(e.Spec, e.Addr, e.Label) != nil
+	case "singbox", "sing-box":
+		return xray.SingBoxOutbound(e.Spec, e.Addr, e.Label) != nil || sb.SingBoxOutbound(e.Spec, e.Addr, e.Label) != nil
+	case "surge", "loon", "qx", "quantumultx":
+		// Dropping XHTTP parameters or the REALITY key produces a different,
+		// unusable transport, even when the protocol name is supported.
+		if e.Spec.Transport == "xhttp" || (e.Spec.Security == "reality" && (format == "qx" || format == "quantumultx")) {
+			return false
+		}
+		if format == "surge" && e.Spec.Flow != "" {
+			return false
+		}
+		switch e.Spec.Protocol {
+		case "vless", "vmess", "shadowsocks", "trojan":
+			return true
+		}
+		return false
+	default:
+		return xray.ShareLink(e.Spec, e.Addr, e.Label) != "" || sb.ShareLink(e.Spec, e.Addr, e.Label) != ""
+	}
+}
+
 // Clash 生成 Clash(mihomo) 订阅 YAML
 func Clash(entries []Entry, subName string) []byte {
 	b, err := yaml.Marshal(ClashDoc(entries, subName))
@@ -49,11 +75,11 @@ func ClashDoc(entries []Entry, subName string) map[string]any {
 		sel = append(sel, n)
 	}
 	return map[string]any{
-		"mixed-port":  7890,
-		"allow-lan":   false,
-		"mode":        "rule",
-		"log-level":   "info",
-		"proxies":     proxies,
+		"mixed-port": 7890,
+		"allow-lan":  false,
+		"mode":       "rule",
+		"log-level":  "info",
+		"proxies":    proxies,
 		"proxy-groups": []any{
 			map[string]any{"name": "🚀 节点选择", "type": "select", "proxies": sel},
 			map[string]any{"name": "♻️ 自动选择", "type": "url-test", "url": "http://www.gstatic.com/generate_204",
@@ -110,6 +136,8 @@ func V2Ray(entries []Entry) []byte {
 // SingBox 生成 sing-box 配置 JSON
 func SingBox(entries []Entry, subName string) []byte {
 	var outs []any
+	var endpoints []any
+	final := "direct"
 	for _, e := range entries {
 		o := xray.SingBoxOutbound(e.Spec, e.Addr, e.Label)
 		if o == nil {
@@ -118,12 +146,22 @@ func SingBox(entries []Entry, subName string) []byte {
 		if o == nil {
 			continue
 		}
-		outs = append(outs, o)
+		if len(outs)+len(endpoints) == 0 {
+			final = e.Label
+		}
+		if e.Spec.Protocol == "wireguard" {
+			endpoints = append(endpoints, o)
+		} else {
+			outs = append(outs, o)
+		}
 	}
 	outs = append(outs, map[string]any{"type": "direct", "tag": "direct"})
 	doc := map[string]any{
 		"outbounds": outs,
-		"route":     map[string]any{"final": "direct"},
+		"route":     map[string]any{"final": final},
+	}
+	if len(endpoints) > 0 {
+		doc["endpoints"] = endpoints
 	}
 	b, _ := json.MarshalIndent(doc, "", "  ")
 	return b

@@ -1,0 +1,10 @@
+.git
+**/.git
+MMPanel/
+data/
+bin/
+*.db
+*.db-*
+*.env
+*.key
+*.pem

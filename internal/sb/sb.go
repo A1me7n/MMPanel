@@ -195,26 +195,27 @@ func SingBoxOutbound(s xray.InboundSpec, addr, label string) map[string]any {
 	switch s.Protocol {
 	case "hysteria2":
 		o := map[string]any{"type": "hysteria2", "tag": label, "server": addr, "server_port": s.Port,
-			"password": s.Password, "tls": map[string]any{"enabled": true, "server_name": sni, "insecure": true}}
+			"password": s.Password, "tls": map[string]any{"enabled": true, "server_name": sni}}
 		if s.Target != "" {
 			o["obfs"] = map[string]any{"type": s.Target, "password": s.PublicKey}
 		}
 		return o
 	case "anytls":
 		return map[string]any{"type": "anytls", "tag": label, "server": addr, "server_port": s.Port,
-			"password": s.Password, "tls": map[string]any{"enabled": true, "server_name": sni, "insecure": true}}
+			"password": s.Password, "tls": map[string]any{"enabled": true, "server_name": sni}}
 	case "tuic":
 		return map[string]any{"type": "tuic", "tag": label, "server": addr, "server_port": s.Port,
 			"uuid": s.UUID, "password": s.Password, "congestion_control": "bbr",
-			"tls": map[string]any{"enabled": true, "server_name": sni, "alpn": []string{"h3"}, "insecure": true}}
+			"tls": map[string]any{"enabled": true, "server_name": sni, "alpn": []string{"h3"}}}
 	case "wireguard":
-		o := map[string]any{"type": "wireguard", "tag": label, "server": addr, "server_port": s.Port,
-			"private_key": s.ClientPrivateKey, "peer_public_key": s.ServerPublicKey,
-			"address": []string{defaultStr(s.Target, "172.19.0.2/32")}}
+		// Modern sing-box uses WireGuard endpoints with an explicit peer.
+		peer := map[string]any{"address": addr, "port": s.Port, "public_key": s.ServerPublicKey,
+			"allowed_ips": []string{"0.0.0.0/0"}}
 		if s.ShortID != "" {
-			o["pre_shared_key"] = s.ShortID
+			peer["pre_shared_key"] = s.ShortID
 		}
-		return o
+		return map[string]any{"type": "wireguard", "tag": label, "private_key": s.ClientPrivateKey,
+			"address": []string{defaultStr(s.Target, "172.19.0.2/32")}, "peers": []any{peer}}
 	}
 	return nil
 }

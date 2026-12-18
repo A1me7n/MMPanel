@@ -1,0 +1,84 @@
+# 安装和更新主控
+
+适用于带 systemd 的 Linux AMD64 或 ARM64。主控安装脚本只管理 `mmpanel.service`。添加节点、安装 Agent、修改防火墙和 DNS 均需单独操作。
+
+## 选择安装方式
+
+### 已有仓库权限
+
+在 VPS 上以能访问该仓库的用户执行。私有仓库请先[配置好 GitHub SSH 身份](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository)。只有执行安装脚本时需要 sudo。
+
+```bash
+git clone --depth 1 git@github.com:A1me7n/MMPanel.git && cd MMPanel && sudo bash ./install.sh
+```
+
+已在项目目录中时，直接执行 `sudo bash ./install.sh`。安装程序自动识别脚本旁边的 `go.mod`。首次安装可追加 `--port 12889`。使用 root 登录时可省略 sudo。
+
+要固定到本地仓库中已审核的提交，可以指定完整 SHA。以下命令仅打包该提交的文件，忽略工作区中尚未提交的修改。
+
+```bash
+ref=$(git rev-parse HEAD) && sudo env MMPANEL_REF="$ref" bash ./install.sh
+```
+
+也可用 `MMPANEL_REPO` 指定另一份本地源码路径、HTTPS 或 SSH 仓库地址。远程模式由安装脚本执行 Git，私有仓库优先采用上面的先克隆后安装方式，避免在 root 账号保存密钥或将令牌写入 URL。
+
+脚本检查系统 Go 版本。没有合适的 Go 时，它会临时下载 [Go 官方发布的 1.26.11](https://go.dev/dl/#go1.26.11)，用脚本内对应架构的 SHA256 校验，构建后移除临时工具链。构建时需要访问 Go 模块源，首次下载和编译需要额外的内存和磁盘空间。
+
+### 单文件离线包
+
+在可信电脑构建并生成 Linux 离线包。需要 Go 1.26 以上和 Python 3.10 以上。在 Bash 中执行以下命令。
+
+```bash
+mkdir -p bin
+for arch in amd64 arm64; do
+  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -mod=readonly -buildvcs=false -trimpath -ldflags="-s -w" -o "bin/mmpanel-linux-$arch" ./cmd/mmpanel || exit 1
+done
+python3 scripts/package_install.py
+```
+
+将 `bin/MMPanel-install-linux-amd64.sh` 或 `bin/MMPanel-install-linux-arm64.sh` 传到目标机。用 `sha256sum` 和构建时输出的摘要进行核对。在目标机运行下方命令，ARM64 主机替换文件名即可。离线包带有安装器和主控程序，解压需 Bash、GNU coreutils 和 gzip。请直接以文件执行，不支持管道输入。升级时省略 `--port`。
+
+```bash
+sudo bash ./MMPanel-install-linux-amd64.sh --port 12889
+```
+
+### 已有 Linux 二进制
+
+从可信渠道取得 `install.sh`、对应 CPU 架构的 Linux 程序及 SHA256 摘要。将示例摘要替换为发布方给出的完整摘要。此模式无需联网、Git 或 Go。
+
+```bash
+sudo bash ./install.sh --binary ./mmpanel-linux-amd64 --sha256 '<64 位 SHA256>'
+```
+
+ARM64 主机使用对应的 ARM64 文件和摘要。脚本在复制后先验证 SHA256、ELF64 架构，再检查主控和 Agent 的命令行参数。摘要用于核对文件的一致性，请独立确认分发来源可信。
+
+### 公开仓库的固定版本
+
+仅当仓库已公开并能匿名读取时，才可使用以下方式。私有仓库的匿名下载通常返回 404。先下载并检查脚本，再执行相同提交的安装。
+
+```bash
+ref='<40 位提交 SHA>'
+curl -fLsS --proto '=https' --proto-redir '=https' "https://raw.githubusercontent.com/A1me7n/MMPanel/$ref/install.sh" -o install.sh
+sudo env MMPANEL_REF="$ref" bash ./install.sh
+```
+
+## 首次登录
+
+1. 新主控由 `mmpanel` 系统用户运行，默认只监听 `127.0.0.1:12889`。在自己的电脑上运行 `ssh -N -L 127.0.0.1:12889:127.0.0.1:12889 用户@服务器`，保持连接并打开 [本机入口](http://127.0.0.1:12889/)。
+2. 在 VPS 上通过 `sudo journalctl -u mmpanel -n 30 --no-pager` 查看初始管理员和随机密码。请勿分享日志。登录后立即更换密码，并启用两步验证。
+3. 需要公开 HTTPS 或跨机接入 Agent 时，参阅[域名与证书指南](domains.md)。首次安装没有开放防火墙或注册公网域名。
+
+## 升级与恢复
+
+在现有仓库目录中执行 `git pull --ff-only && sudo bash ./install.sh`，或使用新版本二进制和配套摘要重新安装。检查命令和数据路径是否与当前服务一致。建议先通过面板下载数据库快照并独立保存。
+
+- 安装目标为 `/usr/local/bin/mmpanel`、`/etc/systemd/system/mmpanel.service` 和 `/opt/mmpanel/data`。发现已有其他程序、非标准服务、孤立数据或符号链接时会停止，避免覆盖。
+- 升级先准备好新程序，随后短暂停止旧服务，在 `/opt/mmpanel/backups/` 下备份旧程序、单元文件和数据目录，包含 SQLite WAL 文件。备份中含私钥和令牌，受限保存。脚本不会自动清理旧备份。
+- 升级保留已有服务单元、端口、覆盖配置和启停状态。如果旧服务监听公网，升级后仍沿用原来的监听范围。已有端口与 `--port` 不一致时，请省略该参数。修改监听地址或端口需单独调整 systemd 配置。
+- 新版本启动失败时自动尝试还原旧程序、数据库和服务状态。检查 `sudo systemctl status mmpanel --no-pager` 和安装输出中的备份目录。手动恢复前请先停服并保存失败现场。同一数据库只能由一个主控使用。
+
+## 回归检查
+
+Linux 上可用 `sudo bash tests/install-linux.sh bin/MMPanel-install-linux-amd64.sh` 验证自包含安装包。需要允许独立的挂载、网络、PID 命名空间，并安装 Bash、util-linux、iproute2 和 curl。该测试运行真实主控，将主机配置路径隔离到临时内存盘，用脚本模拟 systemd，检查首次启动、非特权运行、管理接口权限和升级备份。
+
+在项目根目录运行 `bash tests/install-smoke.sh`。测试在临时目录中模拟系统服务和网络请求，覆盖首次安装、参数错误、SHA256 和架构错误、保留设置、意外中断后的回退及已停用状态。Linux 上可追加已验证来源的程序路径，例如 `bash tests/install-smoke.sh ./bin/mmpanel-linux-amd64`，实际运行二进制的帮助命令。此测试不会启用真实 systemd 服务。

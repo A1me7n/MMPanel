@@ -2,7 +2,6 @@ package api
 
 import (
 	"fmt"
-	"strings"
 
 	"mmpanel/internal/store"
 	"mmpanel/internal/xray"
@@ -19,17 +18,17 @@ type extProc struct {
 }
 
 const (
-	snellV4URL     = "https://dl.nssurge.com/snell/snell-server-v4.1.1-linux-amd64.zip"
-	snellV5URL     = "https://dl.nssurge.com/snell/snell-server-v5.0.0-linux-amd64.zip"
+	snellV4URL      = "https://dl.nssurge.com/snell/snell-server-v4.1.1-linux-amd64.zip"
+	snellV5URL      = "https://dl.nssurge.com/snell/snell-server-v5.0.0-linux-amd64.zip"
 	shadowTLSDarwin = "https://github.com/ihciah/shadow-tls/releases/download/v0.2.25/shadow-tls-x86_64-unknown-linux-musl"
 )
 
-func snellConf(name string, port int, psk string, ver int) string {
+func snellConf(host string, port int, psk string, ver int) string {
 	v := ""
 	if ver >= 5 {
 		v = fmt.Sprintf("version = %d\n", ver)
 	}
-	return fmt.Sprintf("[snell-server]\nlisten = 0.0.0.0:%d\npsk = %s\n%sipv6 = false\nobfs = off\n", port, psk, v)
+	return fmt.Sprintf("[snell-server]\nlisten = %s:%d\npsk = %s\n%sipv6 = false\nobfs = off\n", host, port, psk, v)
 }
 
 // buildExtProcs 把 snell / shadowtls 入站转成外部进程配置
@@ -52,7 +51,7 @@ func buildExtProcs(list []store.Inbound, specs map[int64]xray.InboundSpec) []ext
 			}
 			out = append(out, extProc{
 				Name: in.Name, Bin: bin, BinURL: url,
-				Conf: snellConf(in.Name, in.Port, sp.Password, ver), ConfExt: "conf",
+				Conf: snellConf("0.0.0.0", in.Port, sp.Password, ver), ConfExt: "conf",
 				Args: []string{"-c", "{CONF}"},
 			})
 		case "shadowtls":
@@ -61,7 +60,7 @@ func buildExtProcs(list []store.Inbound, specs map[int64]xray.InboundSpec) []ext
 			backendPort := in.Port + 1
 			out = append(out, extProc{
 				Name: in.Name + "-snell", Bin: bin, BinURL: url,
-				Conf: snellConf(in.Name, backendPort, sp.Password, ver), ConfExt: "conf",
+				Conf: snellConf("127.0.0.1", backendPort, sp.Password, ver), ConfExt: "conf",
 				Args: []string{"-c", "{CONF}"},
 			})
 			out = append(out, extProc{
@@ -80,5 +79,3 @@ func defaultSnI(s string) string {
 	}
 	return s
 }
-
-var _ = strings.TrimSpace

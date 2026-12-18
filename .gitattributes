@@ -1,0 +1,2 @@
+*.sh text eol=lf
+internal/api/util.go text eol=lf

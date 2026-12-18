@@ -1,0 +1,99 @@
+import {api, esc, formDialog, modal, toast, copyText, icon} from './ui.js'
+import {reviewDeployment} from './nodes.js'
+
+const endpoint = id => '/api/servers/'+id
+const post = {method:'POST'}
+const dateField = value => {
+  if (!value) return ''
+  const d = new Date(value*1000)
+  return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10)
+}
+export function editServer(s,groups,refresh) {
+  let id = s.id
+  formDialog(id ? '编辑服务器' : '添加服务器', `
+    <div class="grid2">
+      <label>名称<input name="name" required maxlength="80" placeholder="例如 Tokyo-01" value="${esc(s.name)}"></label>
+      <label>公网 IP 或域名<input name="address" maxlength="255" placeholder="仅监控时可留空" value="${esc(s.address)}"></label>
+      <label>分组<input name="group" list="known-groups" maxlength="40" placeholder="可选已有分组或新建" value="${esc(s.group)}"></label>
+      <datalist id="known-groups">${groups.map(g=>`<option value="${esc(g)}"></option>`).join('')}</datalist>
+      <label>到期日<input type="date" name="expires" value="${dateField(s.expires_at)}"></label>
+    </div>
+    <label>备注<textarea name="note" rows="3" maxlength="500" placeholder="例如供应商、机房或续费周期">${esc(s.note)}</textarea></label>`,
+    async ({name,address,group,note,expires}) => {
+      if (!name.trim()) throw Error('请输入服务器名称')
+      const body = {name:name.trim(), address:address.trim()}
+      if (id) await api(endpoint(id),{method:'PUT',body})
+      else id = (await api('/api/servers',{method:'POST',body})).data.id
+      await api(endpoint(id)+'/meta',{method:'PUT',body:{
+        group,note,expires_at:expires ? new Date(expires+'T23:59:59').getTime()/1000 : 0,
+      }})
+      await refresh()
+      if (!s.id) await install({id, name})
+      else toast('服务器已更新')
+    }, id ? '保存' : '添加并获取安装命令')
+}
+
+async function install(s) {
+  const info = await api(endpoint(s.id)+'/install')
+  const box = modal(s.name+' · 接入 Agent', `<div class="stack">
+    <label>接入方式<select><option value="monitor_command">仅监控 · 不管理节点配置</option><option value="command">完整管理 · 监控与配置下发</option></select></label>
+    <p class="muted" data-description></p>
+    <pre class="ops-long"></pre>
+    <p class="muted">命令含专属令牌，请勿分享。主控与节点需同为 Linux 且 CPU 架构一致，节点需支持 systemd。远程接入请确认主控地址可达并使用 HTTPS。</p>
+    <div class="between"><button class="del" data-rotate>轮换令牌</button><button class="pri" data-copy>复制命令</button></div>
+  </div>`)
+  const select = box.querySelector('select')
+  const command = box.querySelector('pre')
+  function update() {
+    command.textContent = info[select.value]
+    box.querySelector('[data-description]').textContent = select.value === 'monitor_command'
+      ? '以独立服务 mmpanel-monitor 采集系统指标，不安装代理内核。已有完整 Agent 时请直接升级原服务，同一令牌只能连接一个 Agent。'
+      : '将安装或替换 mmpanel-agent，并尝试配置 Xray、sing-box、WireGuard 和 IP 转发。请先备份原配置。'
+  }
+  select.onchange = update
+  update()
+  box.querySelector('[data-copy]').onclick = async e => {
+    await copyText(command.textContent)
+    e.target.textContent = '已复制'
+  }
+  box.querySelector('[data-rotate]').onclick = async () => {
+    if (!confirm('旧令牌将立即失效，节点需要更新令牌后重新接入。确认轮换？')) return
+    await api(endpoint(s.id)+'/token',post)
+    await install(s)
+  }
+}
+
+export async function serverAction(action,s,groups,refresh) {
+  if (action === 'edit') return editServer(s,groups,refresh)
+  if (action === 'install') return install(s)
+  const path = endpoint(s.id)
+  if (action === 'delete') {
+    if (!confirm(`删除「${s.name}」及其节点、部署和监控记录？已下发的配置仍可能在远端运行。此操作不可撤销。`)) return
+    await api(path,{method:'DELETE'})
+    toast('已删除服务器')
+    if (location.hash.includes('/monitor/')) location.hash='#/monitor'
+    else await refresh()
+    return
+  }
+  if (action === 'ping') {
+    const {data} = await api(path+'/ping',post)
+    modal('入站延迟 · '+s.name, `<p class="muted">从主控向各入站端口建立 3 次 TCP 连接。</p><pre>${(data || []).map(x=>esc(`${x.name}  ${x.addr}  ${x.ok}/3  ${x.ok ? x.best_ms+' ms' : '未连接'}`)).join('\n') || '没有可测的入站'}</pre>`)
+    return
+  }
+  if (action === 'deploy') return reviewDeployment(s,refresh)
+  if (action !== 'traffic') return
+  const d = await api(path+'/'+action,post)
+  toast(d.message || '已拉取业务流量')
+  await refresh()
+}
+
+export function actions(s,full = false) {
+  const button = (op,label,cls='') => `<button data-action="${op}" class="${cls}">${label}</button>`
+  return `<div class="row actions" data-server="${s.id}">
+    ${button('edit','编辑')}${button('install','安装')}
+    ${full && !s.monitor_only ? button('ping','测延迟') : ''}
+    ${full && s.online && !s.monitor_only ? button('traffic','拉取流量') : ''}
+    ${!s.monitor_only ? button('deploy','复核部署') : ''}
+    ${button('delete','删除','del')}
+  </div>`
+}
