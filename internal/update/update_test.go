@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -19,11 +20,15 @@ type mock func(*http.Request) (*http.Response, error)
 
 func (f mock) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func fixture(t *testing.T, b []byte, version string) (Source, Image) {
+func fixture(t *testing.T, b []byte, version, token string) (Source, Image) {
 	t.Helper()
 	digest := fmt.Sprintf("%x", sha256.Sum256(b))
-	s := Source{Token: "ephemeral", Transport: mock(func(r *http.Request) (*http.Response, error) {
-		if r.Header.Get("Authorization") != "Bearer ephemeral" || r.Method != "GET" {
+	var wantAuth []string
+	if token != "" {
+		wantAuth = []string{"Bearer " + token}
+	}
+	s := Source{Token: token, Transport: mock(func(r *http.Request) (*http.Response, error) {
+		if !slices.Equal(r.Header.Values("Authorization"), wantAuth) || r.Method != "GET" {
 			t.Fatal("bad request")
 		}
 		switch r.URL.String() {
@@ -37,6 +42,19 @@ func fixture(t *testing.T, b []byte, version string) (Source, Image) {
 		return nil, nil
 	})}
 	return s, Image{version, digest}
+}
+
+func TestPublicReleaseWithoutToken(t *testing.T) {
+	b := []byte("public release")
+	s, im := fixture(t, b, "1.1.0", "")
+	v, err := s.Latest(t.Context())
+	if err != nil || v.Version != im.Version || v.Digest != im.Digest {
+		t.Fatal(err, v)
+	}
+	var got bytes.Buffer
+	if err := s.download(t.Context(), v, &got); err != nil || !bytes.Equal(got.Bytes(), b) {
+		t.Fatal("anonymous download failed", err)
+	}
 }
 
 func TestReleaseValidation(t *testing.T) {
@@ -57,7 +75,7 @@ func TestReleaseValidation(t *testing.T) {
 			t.Fatal(target)
 		}
 	}
-	s, im := fixture(t, []byte("no-executable"), "1.1.0")
+	s, im := fixture(t, []byte("no-executable"), "1.1.0", "ephemeral")
 	v, err := s.Latest(t.Context())
 	if err != nil || v.Digest != im.Digest || !v.NewerThan("1.0.1") {
 		t.Fatal(err, v)
@@ -93,7 +111,7 @@ func TestUpdateTrial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, im := fixture(t, b, "1.0.1")
+	s, im := fixture(t, b, "1.0.1", "ephemeral")
 	for _, test := range []string{"ready", "crash", "tamper", "backup failed"} {
 		t.Run(test, func(t *testing.T) {
 			parent := t.TempDir()

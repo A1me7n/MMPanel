@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -24,6 +25,7 @@ type listenerInfo struct {
 	HTTPSLoopback   bool   `json:"https_loopback"`
 	HTTPSCloudflare bool   `json:"https_cloudflare"`
 	HTTPSError      string `json:"https_error"`
+	restart         func(string)
 }
 
 func localAddress(addr string) bool {
@@ -147,24 +149,69 @@ func (a *API) ServePanel(addr, origin string) error {
 		return err
 	}
 	defer main.Close()
-	srv := &http.Server{Addr: addr, Handler: a, ReadHeaderTimeout: 20 * time.Second}
-	certName := a.st.GetSetting("tls_cert_name")
-	info.TLS = origin == "" && certName != ""
-	a.listener.Store(&info)
+	certName, err := a.st.ReadSetting("tls_cert_name")
+	if err != nil {
+		return errors.New("无法读取面板证书设置")
+	}
 	if origin != "" {
+		a.listener.Store(&info)
 		if edge := a.startOrigin(info); edge != nil {
 			defer edge.Close()
 		} else if a.OnReady != nil {
 			return errors.New("更新后无法绑定独立回源端口")
 		}
 	}
+	return a.serveMain(main.(*net.TCPListener), info, certName)
+}
+
+// Shutdown must wake Accept without giving up the port between HTTP and HTTPS.
+// ServePanel owns the socket and closes it only when the controller stops.
+type panelSocket struct{ *net.TCPListener }
+
+func (s panelSocket) Close() error { return s.SetDeadline(time.Now()) }
+
+func (a *API) serveMain(main *net.TCPListener, initial listenerInfo, certName string) error {
+	for ready := a.OnReady; ; ready = nil {
+		info := initial
+		srv := &http.Server{Addr: info.Address, Handler: a, ReadHeaderTimeout: 20 * time.Second}
+		next := make(chan string, 1)
+		if info.HTTPSAddress == "" {
+			info.TLS = certName != ""
+			info.restart = func(name string) {
+				next <- name
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					defer cancel()
+					if err := srv.Shutdown(ctx); err != nil {
+						_ = srv.Close()
+					}
+				}()
+			}
+			a.listener.Store(&info)
+		}
+		err := a.serveWeb(srv, panelSocket{main}, info, certName, ready)
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		select {
+		case certName = <-next:
+			if err := main.SetDeadline(time.Time{}); err != nil {
+				return err
+			}
+		default:
+			return err
+		}
+	}
+}
+
+func (a *API) serveWeb(srv *http.Server, main net.Listener, info listenerInfo, certName string, ready func() error) error {
 	if info.TLS {
 		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			return a.keyPair(a.CertificateName(hello.ServerName, certName))
 		}}
-		log.Printf("MMPanel 主控已启动: https://%s", addr)
+		log.Printf("MMPanel 主控已启动: https://%s", info.Address)
 	} else {
-		log.Printf("MMPanel 主控已启动: http://%s", addr)
+		log.Printf("MMPanel 主控已启动: http://%s", info.Address)
 	}
 	serve := func() error {
 		if info.TLS {
@@ -172,18 +219,18 @@ func (a *API) ServePanel(addr, origin string) error {
 		}
 		return srv.Serve(main)
 	}
-	if a.OnReady == nil {
+	if ready == nil {
 		return serve()
 	}
 	// Test the real handler through the just-bound socket before committing a
 	// trial. Never use a proxy, follow redirects, or dial a configured domain.
 	done := make(chan error, 1)
 	go func() { done <- serve() }()
-	if err := a.checkTrial(main.Addr(), certName, origin != ""); err != nil {
+	if err := a.checkTrial(main.Addr(), certName, info.HTTPSAddress != ""); err != nil {
 		_ = srv.Close()
 		return fmt.Errorf("更新后主控自检失败: %w", err)
 	}
-	if err := a.OnReady(); err != nil {
+	if err := ready(); err != nil {
 		_ = srv.Close()
 		return err
 	}

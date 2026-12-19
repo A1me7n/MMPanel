@@ -1,4 +1,4 @@
-import { api, esc, icon, toast } from './ui.js'
+import { api, esc, formDialog, icon, toast } from './ui.js'
 
 const asURL = value => !value || value.includes('://') ? value : 'https://'+value
 const portOf = address => address?.match(/:(\d+)$/)?.[1] || ''
@@ -15,8 +15,11 @@ export function bindingTarget(host) {
 }
 
 // Keep server-reported listeners distinct from the public address in the editor.
-export function listenerView(state, cert, publicAddress = '') {
-  if (!state?.address) return '<p class="muted">未读取到主控监听状态，请先核对访问方式。</p>'
+export function renderListener(host, state, cert, publicAddress, dirty) {
+  if (!state?.address) {
+    host.innerHTML = '<p class="muted">未读取到主控监听状态，请先核对访问方式。</p>'
+    return
+  }
   const main = state.tls ? 'HTTPS' : 'HTTP'
   const separate = state.https_address
   const port = portOf(separate || state.address)
@@ -35,11 +38,11 @@ export function listenerView(state, cert, publicAddress = '') {
     } else if (external && port && port !== external) {
       notes.push(`访问端口 ${external} 与监听端口 ${port} 不同，请核对反向代理或端口转发。`)
     }
+  } else if (!!cert !== state.tls) {
+    if (dirty) notes.push('先保存设置，再重启面板服务以切换协议。')
+    notes.push('请核对反向代理和 Agent 的访问方式，保留 SSH 备用通道。')
   } else if (!state.tls && state.loopback) {
     notes.push('当前仅本机可达。若由反向代理或隧道提供 HTTPS，请将证书留空。')
-    if (cert) notes.push('重启后原 HTTP 隧道和 Agent 将断开，请先安排备用访问方式并调整连接。')
-  } else if (!!cert !== state.tls) {
-    notes.push('切换 HTTP 与 HTTPS 需重启。请先核对反向代理和 Agent 的访问方式。')
   } else if (state.tls && state.loopback) {
     notes.push('主控仅本机可达，外部访问需反向代理或隧道。')
   } else if (state.tls && external && port !== external) {
@@ -47,23 +50,81 @@ export function listenerView(state, cert, publicAddress = '') {
   } else {
     notes.push(state.tls ? '已启用主控 HTTPS。请从外部设备验证访问。' : '使用 HTTPS 反向代理时，主控证书留空。')
   }
-  return `<div class="dm-runtime">
+  host.innerHTML = `<div class="dm-runtime">
     <div class="row"><span>主控 ${main}</span><code>${esc(state.address)}</code>${state.loopback?'<span class="tag">仅本机</span>':''}</div>
     ${separate?`<div class="row"><span>独立 HTTPS</span><code>${esc(separate)}</code>
       <span class="tag ${state.https_active?'on':''}">${state.https_active?'监听中':'未监听'}</span></div>`:''}
     ${state.https_error?`<p class="error">${esc(state.https_error)}</p>`:''}
     <p class="muted">${esc(notes.join(''))}</p>
+    <div data-panel-restart hidden></div>
   </div>`
+  if (!dirty) mountPanelRestart(host, state, cert, publicAddress)
+}
+
+export function mountPanelRestart(host, state, cert, panelURL) {
+  if (!state?.address || state.https_address || !!cert === state.tls) return
+  const row = host.querySelector('[data-panel-restart]')
+  const protocol = cert ? 'HTTPS' : 'HTTP'
+  const change = state.tls ? 'HTTPS → HTTP' : 'HTTP → HTTPS'
+  row.hidden = false
+  row.className = 'dm-notice'
+  row.innerHTML = `<div class="between"><strong>主控待切换 · ${change}</strong>
+    <button type="button" data-restart-panel ${window.isSecureContext?'':'disabled'}>${icon('refresh')} 重启面板服务</button></div>
+    <p role="status">${window.isSecureContext?'':'请通过 HTTPS 或本机回环地址访问后再重启。'}</p>`
+  const button = row.querySelector('button')
+  const status = row.querySelector('[role=status]')
+  button.onclick = async () => {
+    if (button.disabled || !window.isSecureContext) return
+    button.disabled = true
+    status.textContent = '正在核对已保存的设置…'
+    try {
+      const info = await api('/api/panel/restart')
+      if (!row.isConnected) return
+      if (info.disabled) throw Error(info.disabled)
+      if (!info.required || info.listener?.address !== state.address || info.listener.tls !== state.tls ||
+          info.tls_cert_name !== cert || (panelURL != null && info.panel_url !== panelURL)) {
+        throw Error('面板设置已变化，请刷新页面后重新核对。')
+      }
+      status.textContent = ''
+      const next = cert ? '直连时请用证书覆盖的域名和原端口访问 HTTPS。' :
+        '通过 SSH 转发时，请使用 HTTP 和本地转发端口访问。'
+      const guide = next + `使用反向代理时，请将回源协议改为 ${protocol}，再用原面板地址访问。`
+      const box = formDialog('重启面板服务', `
+        <div class="dm-runtime">
+          <strong>${change} · 监听地址和端口不变</strong>
+          <code>${esc(state.address)}</code>
+          ${cert?`<span>主控证书 · ${esc(cert)}</span>`:''}
+          ${info.panel_url?`<span>面板地址 · ${esc(info.panel_url)}</span>`:''}
+        </div>
+        <p>只重启面板 Web 服务，节点继续运行。请保留 SSH 备用通道，确认 Agent 下次重连可用。</p>
+        <p class="dm-notice">${guide}</p>
+        <label>管理员密码<input type="password" name="password" autocomplete="current-password" required></label>
+        ${info.totp?'<label>两步验证码<input name="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>':''}`, async creds => {
+          button.disabled = true
+          try {
+            await api('/api/panel/restart', {method:'POST', redirect:'error',
+              body:{...creds, tls_cert_name:cert, panel_url:info.panel_url}})
+            const target = row.closest('[data-listener]') || row
+            target.className = 'dm-notice'
+            target.innerHTML = `<div role="status"><strong>正在切换到 ${protocol}，请重新打开面板。</strong><p>${guide}</p></div>`
+          } finally {
+            form.reset()
+            button.disabled = false
+          }
+        }, '确认重启')
+      const form = box.querySelector('form')
+      box.addEventListener('close', () => form.reset(), {once:true})
+    } catch (err) { status.textContent = err.message }
+    finally { button.disabled = false }
+  }
 }
 
 export function confirmTLS(state, cert) {
   if (state?.https_address) {
     return confirm((cert?'保存后将立即应用独立 HTTPS 证书。':'移除证书后将无法通过独立 HTTPS 入口访问面板。')+'主控端口保持不变，继续保存？')
   }
-  if (cert && state?.loopback && !state.tls) {
-    return confirm('重启主控后原 HTTP 隧道和 Agent 将断开。请确认已准备备用访问方式并调整连接，继续保存？')
-  }
-  return confirm('请先核对证书、访问地址、反向代理和 Agent 配置。切换 HTTP 与 HTTPS 需重启，继续保存？')
+  if (state && !!cert === state.tls) return confirm(cert ? '新连接将使用所选证书，无需重启。继续保存？' : '保留当前 HTTP 监听，继续保存？')
+  return confirm('保存后需重启面板服务才能切换协议。请先核对反向代理、隧道和 Agent 的访问方式，继续保存？')
 }
 
 export function tlsSaved(state, cert) {
@@ -72,7 +133,7 @@ export function tlsSaved(state, cert) {
     if (!cert) return '已清除独立 HTTPS 证书，主控端口保持不变'
     return state.https_active ? '证书已保存，独立 HTTPS 端口正在监听' : '已保存，独立 HTTPS 入口未监听'
   }
-  return state && !!cert === state.tls ? '主控证书设置已保存' : '已保存，请核对连接方式后再安排重启'
+  return state && !!cert === state.tls ? '主控证书设置已保存，无需重启' : '已保存，请核对连接方式后点击「重启面板服务」'
 }
 
 export function renderBindings(host,ctx) {
@@ -153,7 +214,8 @@ export function renderBindings(host,ctx) {
     const error=f.querySelector('.error')
     function fail(message){error.textContent=message; error.hidden=!message}
     const updateStatus=()=>{
-      if(tls) f.querySelector('[data-listener]').innerHTML=listenerView(ctx.listener,tls.value,field.value.trim())
+      if(tls) renderListener(f.querySelector('[data-listener]'),ctx.listener,tls.value,field.value.trim(),
+        tls.value!==(ctx.tlsCertName || '') || field.value.trim()!==address())
     }
     if(tls) {
       tls.value=ctx.tlsCertName || ''
@@ -210,7 +272,7 @@ export function renderBindings(host,ctx) {
       if(changeCert && !confirmTLS(ctx.listener,newCert))return
       if(node && target.node_domain!==url && !confirm('更新「'+target.name+'」的节点域名？当前草稿订阅会直接更新，已部署版需要复核部署。'))return
       fail('')
-      const controls=host.querySelectorAll('button,input,select')
+      const controls=host.querySelectorAll('button:enabled,input:enabled,select:enabled')
       controls.forEach(b=>b.disabled=true)
       try {
         const [path,body]=node?['servers/'+target.id+'/domain',{domain:url}]:
@@ -263,6 +325,7 @@ export function renderBindings(host,ctx) {
       const value=tls.value
       tls.innerHTML=certOptions(tls.name==='subscription_cert')
       tls.value=value
+      if(tls.name==='tls') tls.onchange()
     }
   })
   paint()

@@ -1,10 +1,8 @@
 .upd {max-width:1060px}
-.upd .card,.upd .grid2,.upd form {min-width:0}
+.upd .card,.upd .grid2 {min-width:0}
 .upd-mark {display:grid;place-items:center;background:color-mix(in srgb,var(--acc) 12%,transparent);border-radius:13px;width:46px;height:46px;color:var(--primary)}
 .upd-mark svg {width:26px;height:26px}
 .upd details {border-top:1px solid var(--line);padding-top:14px}
-.upd details label {max-width:500px;margin:12px 0 5px}
-.upd details input {width:100%}
 .upd .upd-release,.upd pre {background:var(--soft);padding:18px;border-radius:12px}
 .upd .upd-release p,.upd pre {white-space:pre-wrap}
 .upd code,.upd p,.upd pre,.upd small {overflow-wrap:anywhere}

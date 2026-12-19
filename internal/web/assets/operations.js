@@ -1,6 +1,6 @@
 import { recoveryCard, mountRecovery } from './recovery.js'
 import { mountRenewals } from './renewal.js'
-import { listenerView, confirmTLS, tlsSaved } from './bindings.js'
+import { renderListener, mountPanelRestart, confirmTLS, tlsSaved } from './bindings.js'
 
 // A fresh container keeps late responses from painting over a different view.
 export async function renderOperations(view, host, ctx) {
@@ -130,7 +130,8 @@ async function settings(root, ctx) {
     for (const field of form.querySelectorAll('[name]')) field.value = data[field.name] ?? ''
     const tls=form.elements.tls_cert_name
     if (tls) {
-      tls.onchange=()=>{form.querySelector('[data-listener]').innerHTML=listenerView(data.listener,tls.value)}
+      tls.onchange=()=>renderListener(form.querySelector('[data-listener]'),data.listener,tls.value,
+        undefined,tls.value!==(data.tls_cert_name || ''))
       tls.onchange()
     }
     onSubmit(form, async fields => {
@@ -301,7 +302,7 @@ const dnsExamples = {
   namesilo: 'NAMESILO_API_KEY=…',
 }
 
-function certs(root, { api, certs, servers, esc, refresh, toast, tlsCertName, subCertName }) {
+function certs(root, { api, certs, servers, esc, refresh, toast, tlsCertName, subCertName, listener, panelURL }) {
   const contact = '<label>联系邮箱<input type="email" name="email" placeholder="admin@example.com" required></label>'
   const name = '<label>证书名称<input name="name" placeholder="留空使用域名或 IP"></label>'
   const domain = '<label>域名<input name="domain" placeholder="example.com 或 *.example.com" required></label>'
@@ -311,6 +312,7 @@ function certs(root, { api, certs, servers, esc, refresh, toast, tlsCertName, su
         <div class="row"><h3>证书库</h3><span class="tag" data-cert-count></span></div>
         <a href="#/domains">Cloudflare 解析与签发 ›</a>
       </div>
+      <div data-panel-restart hidden></div>
       <p class="muted">ACME 证书默认自动续期，主控每小时检查一次。手动上传的证书需在到期前替换。<a href="#/settings">设置到期通知 ›</a></p>
       <div data-renewals></div>
       <details><summary>什么时候续期，续期后需要重启吗？</summary>
@@ -375,6 +377,7 @@ function certs(root, { api, certs, servers, esc, refresh, toast, tlsCertName, su
       </form>
     </div>`
 
+  mountPanelRestart(root, listener, tlsCertName, panelURL)
   mountRenewals(root, { api, certs, servers, toast, tlsCertName, subCertName })
   const provider = root.querySelector('[name=provider]')
   provider.onchange = () => {

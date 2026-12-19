@@ -64,6 +64,16 @@ func panelOrigin(raw string) (string, error) {
 }
 
 func (a *API) validatePanelCert(name, origin string) error {
+	// Enforce these restrictions on save as well as on a web restart. A later
+	// controller update or machine reboot also loads the saved configuration.
+	if l := a.listener.Load(); l != nil && l.HTTPSAddress == "" {
+		if t := a.tunnel.Load(); name != "" && t != nil && len(t.Bindings) > 0 {
+			return errors.New("已绑定的 Cloudflare Tunnel 需要本机 HTTP 入口。请保留 HTTP，或先解除绑定")
+		}
+		if name == "" && l.TLS && !localAddress(l.Address) {
+			return errors.New("不能将非回环监听切换为明文 HTTP，请先改用本机回环地址")
+		}
+	}
 	if h := a.subscriptionHost.Load(); h != nil {
 		if parsed, err := url.Parse(origin); err == nil && strings.EqualFold(strings.TrimSuffix(parsed.Hostname(), "."), h.name) {
 			return errors.New("此域名已专用于订阅，请先取消订阅专用模式")

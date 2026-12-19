@@ -1,4 +1,4 @@
-# MMPanel 0.17.0 自用评估
+# MMPanel 0.17.1 自用评估
 
 **结论**　单人管理几台 VPS 的主要流程已经可用。可以从接入、观察、选方案、复核部署，一直走到按设备分发和更新订阅。首次使用建议保留独立的 SSH 通道和离线备份，先用一台可回退的机器。已支持恢复演练、节点协议体检及跨机批量部署，仍需关注实际设备线路和独立服务部署失败后的处理。套餐、计费与授权不属于自用验收范围。
 
@@ -8,7 +8,8 @@
 | --- | --- | --- |
 | 外部节点与上游订阅 | [链接解析](../internal/sub/import_test.go)、[混合订阅及客户端识别](../internal/api/merged_test.go)。Mihomo v1.19.35 和 sing-box 1.14.10 已校验合成配置 | 外部节点支持 V2Ray、Clash / Mihomo 和 sing-box。跳过无法完整转换的节点。上游可达性、凭据和配额需单独确认 |
 | VPS 防火墙 | [主控预览与复核](../internal/api/vps_test.go)、[Agent 规则检查](../cmd/mmpanel/vps_test.go) | 写入默认停用，仅支持已启用 UFW 的指定 IPv4 节点，变更测试使用模拟 UFW |
-| 在线更新 | [版本与文件校验](../internal/update/update_test.go)、[启动与回退演练](../tests/update-lab.py) | 只升级主控。信任 GitHub 正式版本，程序回退不自动覆盖数据库 |
+| 在线更新 | [匿名下载与文件校验](../internal/update/update_test.go)、[启动与回退演练](../tests/update-lab.py) | 只升级主控。信任 GitHub 正式版本，程序回退不自动覆盖数据库 |
+| 面板协议切换 | [管理员复核与冲突检查](../internal/api/panel_restart_test.go)、[本机端口 HTTP / HTTPS 双向切换](../internal/api/listener_test.go) | 只重启面板 Web 服务。外部代理及 Agent 的回源协议需要单独核对 |
 | VPS 管理和监控 | [只监控握手](../internal/api/agent_ws_test.go)、[延迟采样](../internal/api/monitor_rtt_test.go)、[历史存储](../internal/store/monitor_test.go)及[告警阈值](../internal/api/alerts_test.go)有测试 | 指标采集面向 Linux，磁盘只看根分区。断网期间没有 Agent 历史回填。尚未做大规模或长时间压力测试 |
 | 节点向导 | [五种推荐与冲突检查](../tests/node-profiles.test.mjs)、[服务端参数和端口](../internal/api/node_profiles_test.go)。桌面和窄屏浏览器完成添加、保存、失败重试 | 面板只知道登记的节点。主机进程、云安全组、NAT、公共网络质量需要另验 |
 | 节点部署 | [版本和成功回执](../internal/api/deployment_test.go)、[核心配置回退](../cmd/mmpanel/apply_test.go)、[默认证书诊断](../internal/api/deployment_tls_test.go)。[隔离实验](../tests/node-lab.sh)通过 13 组实际连接，含全部推荐方案 | 回环环境使用临时进程管理器。WireGuard 只验证客户端配置。Snell、ShadowTLS 未做端到端验证 |

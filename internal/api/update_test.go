@@ -9,6 +9,17 @@ import (
 	"time"
 )
 
+func TestUpdateWithoutGitHubToken(t *testing.T) {
+	t.Setenv("MMPANEL_GITHUB_TOKEN", "")
+	for _, body := range []string{`{}`, `{"token":""}`} {
+		r := httptest.NewRequest(http.MethodPost, "/api/update/check", strings.NewReader(body))
+		req, ok := readUpdate(httptest.NewRecorder(), r)
+		if !ok || req.Token != "" {
+			t.Fatalf("expected anonymous update for %s", body)
+		}
+	}
+}
+
 func TestControllerUpdateAccess(t *testing.T) {
 	t.Setenv("MMPANEL_GITHUB_TOKEN", "read-only-example")
 	t.Setenv("MMPANEL_ONLINE_UPDATE", "")

@@ -76,10 +76,12 @@ func (s Source) get(ctx context.Context, path, accept string) (io.ReadCloser, er
 	}
 	resp.Body.Close()
 	switch resp.StatusCode {
-	case 401, 403, 429:
-		return nil, errors.New("GitHub 拒绝请求，请检查仓库内容读取权限、令牌有效期或请求额度")
+	case 401:
+		return nil, errors.New("GitHub 身份验证失败，请移除或更新已配置的 GitHub 令牌")
+	case 403, 429:
+		return nil, errors.New("GitHub 暂时拒绝请求，请检查请求额度或稍后重试")
 	case 404:
-		return nil, errors.New("未找到正式发布版，或令牌没有此私有仓库的读取权限")
+		return nil, errors.New("未找到正式发布版或对应的安装包，请检查 GitHub 发布记录")
 	}
 	return nil, errors.New("GitHub 暂时无法提供更新，请稍后重试")
 }

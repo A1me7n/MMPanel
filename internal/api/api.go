@@ -169,6 +169,8 @@ func (a *API) routes() {
 	m.HandleFunc("GET /api/update", a.auth(a.hUpdateStatus))
 	m.HandleFunc("POST /api/update/check", a.auth(a.hCheckUpdate))
 	m.HandleFunc("POST /api/update/apply", a.auth(a.hApplyUpdate))
+	m.HandleFunc("GET /api/panel/restart", a.auth(a.hPanelRestart))
+	m.Handle("POST /api/panel/restart", a.auth(http.NewCrossOriginProtection().Handler(http.HandlerFunc(a.hPanelRestart)).ServeHTTP))
 	a.registerTunnelRoutes(m)
 	a.registerImportRoutes(m)
 	a.registerSourceRoutes(m)

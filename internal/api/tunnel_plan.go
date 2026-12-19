@@ -175,6 +175,11 @@ func (a *API) localPlan(q tunnelChange, s *tunnelSettings, r *http.Request) (tun
 	if err != nil {
 		return p, err
 	}
+	if l := a.listener.Load(); l.HTTPSAddress == "" {
+		if cert, err := a.st.ReadSetting("tls_cert_name"); err != nil || cert != "" {
+			return p, errors.New("请先确认主控服务证书已留空，避免面板重启后 Tunnel 无法使用本机 HTTP 入口")
+		}
+	}
 	for _, existing := range s.Bindings {
 		if existing.Host == q.Host {
 			return p, errors.New("面板和订阅须使用不同的域名")

@@ -1,16 +1,26 @@
 # 主控在线更新
 
-进入「配置 → 在线更新」。面板显示运行中的版本、系统架构和上次更新结果。只有点击「检查更新」时才会联系 GitHub。不会自动安装、批量替换 Agent 或重启节点内核。
+进入「配置 → 在线更新」。面板显示运行中的版本、系统架构和上次更新结果。检查和安装均需手动触发。升级主控不会批量替换 Agent 或重启节点内核。
 
-## 从私有仓库读取版本
+## 检查和安装公开版本
 
-1. 使用有权访问 [A1me7n/MMPanel](https://github.com/A1me7n/MMPanel/releases) 的 GitHub 账号，[创建细粒度令牌](https://github.com/settings/personal-access-tokens/new?name=MMPanel%20updates&target_name=A1me7n&contents=read)。选择仓库所有者，只选择 MMPanel，Contents 选 Read-only，设置合适的有效期。参见 [GitHub 正式版读取权限](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)。
-2. 通过 HTTPS 或本机访问面板，输入 GitHub 令牌，点击「检查更新」。该令牌只用于本次检查和安装，不写入数据库，离开页面后需重新填写。GitHub 和 Cloudflare 令牌不能混用。也可以在主控私有的 systemd EnvironmentFile 中配置 `MMPANEL_GITHUB_TOKEN`，文件仅允许服务管理员读取。不要把令牌写进仓库、URL 或命令历史。
-3. 查看版本、发布说明、CPU 架构、程序大小和 SHA256。首次安装仍请使用[安装说明](install.md)。未发布正式版或没有私有仓库访问权时，GitHub 都可能返回 404。仅向 main 推送提交不会触发更新。
-4. 确认没有活跃部署或签发任务，另存数据库备份并保留 SSH。点「复核并安装」，输入当前管理员密码和已开启的两步验证码。已存在的数据库恢复计划必须先完成或取消。
-5. 主控重新读取发布信息，只接受已确认的版本和摘要。校验下载大小、GitHub SHA256 和 Go 程序路径、架构，创建 `before-update-*/mmpanel.db` 快照，再退出并由 systemd 重新启动。主控会短暂离线，Agent 将重新连接。刷新后核对版本、HTTPS 入口和各台服务器的在线情况。
+1. 通过 HTTPS 或本机回环地址访问面板，点击「检查更新」。从 0.17.1 起，主控默认匿名读取 [A1me7n/MMPanel 正式版](https://github.com/A1me7n/MMPanel/releases)，检查和下载都无需 GitHub 令牌。
+2. 查看版本、发布说明、CPU 架构、程序大小和 SHA256。仅推送代码到 main 不会触发更新。
+3. 确认没有活跃部署或签发任务，另存数据库备份并保留 SSH。点「复核并安装」，输入当前管理员密码和已开启的两步验证码。已存在的数据库恢复计划必须先完成或取消。
+4. 主控重新读取发布信息，只接受已确认的版本和摘要。校验下载大小、GitHub SHA256 和 Go 程序路径、架构，创建 `before-update-*/mmpanel.db` 快照，再退出并由 systemd 重新启动。主控会短暂离线，Agent 将重新连接。刷新后核对版本、HTTPS 入口和各台服务器的在线情况。
 
-更新信任 GitHub 上这个私有仓库的发布权限和平台提供的摘要。摘要与程序来自同一发布源，无法防范维护者账号或仓库写权限失陷。请保护有发布权限的账号。
+已配置的主控环境变量 `MMPANEL_GITHUB_TOKEN` 仍然有效。如果提示 GitHub 身份验证失败，请移除或更新旧令牌并重启主控进程。若匿名请求遇到频率限制，可稍后重试。更新信任 GitHub 上的仓库发布权限和平台提供的摘要，请保护有发布权限的账号。
+
+## 从旧版首次免令牌升级
+
+0.15.0 至 0.17.0 的网页仍会要求令牌。使用标准安装脚本部署的主控，可先下载数据库备份、确认没有待恢复计划并保留 SSH，然后在主控机的新目录执行一次以下命令。安装脚本保留原端口和数据目录，运行中的主控会重启。
+
+```bash
+git clone --depth 1 --branch v0.17.1 https://github.com/A1me7n/MMPanel.git MMPanel-0.17.1 &&
+  cd MMPanel-0.17.1 && sudo bash ./install.sh
+```
+
+登录后核对版本为 0.17.1。也可以使用发布页的 [Linux 程序和对应摘要](https://github.com/A1me7n/MMPanel/releases/tag/v0.17.1)，按[二进制升级步骤](install.md#已有-linux-二进制)安装。容器和自定义部署请按原方式更新。
 
 ## 启用安装
 

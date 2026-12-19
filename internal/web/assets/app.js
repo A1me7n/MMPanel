@@ -129,7 +129,7 @@ async function render() {
     subs:['servers','inbounds','subs','deployments','templates','imports','sources'],
     maintenance:['servers','certs','deployments','sources'],
     domains:['servers','certs','domains'],
-    certs:['servers','certs'], settings:['certs'],
+    certs:['servers','certs','domains'], settings:['certs'],
   }
   const data = {...ctx,id:Number(id)||0}
   try {

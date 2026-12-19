@@ -8,7 +8,7 @@ const size = bytes => (bytes/1048576).toFixed(1) + ' MiB'
 export async function renderUpdates(host) {
   const info = await api('/api/update')
   if (!host.isConnected) return
-  const { state, version, arch, configured, disabled } = info
+  const { state, version, arch, disabled } = info
   const pending = info.busy || state.pending
   const secure = window.isSecureContext
   host.innerHTML = `<section class="stack upd">
@@ -20,24 +20,15 @@ export async function renderUpdates(host) {
         </div>
         <a href="https://github.com/A1me7n/MMPanel/releases" target="_blank" rel="noreferrer">查看发布记录 ${icon('arrow')}</a>
       </div>
-      <p class="muted">只检查 A1me7n/MMPanel 的正式发布版。更新会短暂重启主控，已运行的节点服务会继续工作。</p>
-      <form class="stack">
-        <details ${configured?'':'open'}>
-          <summary>${configured?'已配置 GitHub 访问令牌 · 本次改用其他令牌':'私有仓库访问'}</summary>
-          <label>GitHub 只读令牌
-            <input type="password" autocomplete="off" spellcheck="false" name="token" maxlength="1024"
-              placeholder="${configured?'留空使用主控配置':'粘贴仅可读取此仓库的令牌'}" ${secure?'':'disabled'}>
-          </label>
-          <small><a href="https://github.com/settings/personal-access-tokens/new?name=MMPanel%20updates&amp;target_name=A1me7n&amp;contents=read" rel="noreferrer" target="_blank">创建 GitHub 令牌 ${icon('arrow')}</a>
-          选择 Only select repositories，仅勾选 MMPanel，Contents 选 Read-only。令牌仅用于本次检查和下载，不写入数据库。</small>
-        </details>
-        <div class="row"><button class="pri" type="submit" ${pending?'disabled':''}>${icon('refresh')} 检查更新</button>
-          <span data-message role="status" aria-live="polite"></span></div>
-      </form>
+      <p class="muted">从 A1me7n/MMPanel 获取最新正式版。安装时主控会短暂重启，已运行的节点服务会继续工作。</p>
+      <div class="row">
+        <button class="pri" type="button" data-check ${pending?'disabled':''}>${icon('refresh')} 检查更新</button>
+        <span data-message role="status" aria-live="polite"></span>
+      </div>
       <div data-release hidden></div>
     </article>
     ${disabled || !secure ? `<article class="card stack">
-      <h3>当前仅可检查版本</h3><p>${secure?esc(disabled):'请使用 HTTPS 或本地回环地址访问，再输入令牌和安装。'}</p>
+      <h3>当前仅可检查版本</h3><p>${secure?esc(disabled):'请通过 HTTPS 或本地回环地址访问面板后再安装。'}</p>
       ${disabled.includes('systemd')?`<details><summary>如何启用在线安装</summary>
         <p>为非 root 主控服务添加以下 systemd 配置，重新加载并重启该服务。请先确认没有待恢复的数据库。</p>
         <pre>[Service]
@@ -55,32 +46,21 @@ Restart=on-failure</pre></details>`:''}</article>`:''}
       </article>
     </div>
   </section>`
-  const form = host.querySelector('form')
-  const check = form.querySelector('button')
+  const check = host.querySelector('[data-check]')
   const result = host.querySelector('[data-release]')
   const message = host.querySelector('[data-message]')
   const note = (text, fail=false) => {
     message.textContent = text
     message.className = fail ? 'error' : 'muted'
   }
-  form.onsubmit = async e => {
-    e.preventDefault()
+  check.onclick = async () => {
     if (check.disabled) return
-    if (secure && !configured && !form.elements.token.value.trim()) {
-      form.querySelector('details').open=true
-      form.elements.token.focus()
-      note('访问此私有仓库需要 GitHub 只读令牌。',true)
-      return
-    }
     check.disabled = true
-    const input = form.elements.token
-    const token = input.value.trim()
-    input.value = ''
     result.replaceChildren()
     result.hidden = true
     note('正在查询 GitHub…')
     try {
-      const {latest, available, current} = await api('/api/update/check',post({token}))
+      const {latest, available, current} = await api('/api/update/check',post({}))
       if (current !== version) { location.reload(); return }
       note(available ? '发现新版本' : '当前已是最新正式版或更高版本')
       result.hidden = false
@@ -105,7 +85,7 @@ Restart=on-failure</pre></details>`:''}</article>`:''}
             status.textContent = progress
             note(progress)
             try {
-              await api('/api/update/apply',post({...creds, token,version:latest.version,sha256:latest.sha256}))
+              await api('/api/update/apply',post({...creds,version:latest.version,sha256:latest.sha256}))
             } catch (error) {
               check.disabled = install.disabled = false
               status.textContent = ''

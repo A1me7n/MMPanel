@@ -35,7 +35,15 @@
 
 ### 面板 HTTPS
 
-由反向代理终止 HTTPS 时，在代理上配置证书，主控证书留空。若由 MMPanel 直接提供 HTTPS，选择覆盖面板域名的证书，切换 HTTP 与 HTTPS 后重启主控。代理面板时保留原始 `Host` 并支持 `/agent/ws` 的 WebSocket 升级。通过 Cloudflare 代理 HTTPS 源站时，核对源站证书并使用 [Full (strict)](https://developers.cloudflare.com/ssl/origin-configuration/ssl-modes/full-strict/)。
+由反向代理或 Tunnel 终止 HTTPS 时，在代理上配置证书，主控 HTTP 入口的服务证书留空。代理面板时保留原始 `Host` 并支持 `/agent/ws` 的 WebSocket 升级。通过 Cloudflare 代理 HTTPS 源站时，核对源站证书并使用 [Full (strict)](https://developers.cloudflare.com/ssl/origin-configuration/ssl-modes/full-strict/)。
+
+若由 MMPanel 直接提供 HTTPS，请先保留 SSH 通道，再按以下步骤切换。
+
+1. 在「域名管理 → 面板域名」或「系统设置 → 主控 HTTPS」选择覆盖面板域名的证书并保存。先核对反向代理与 Agent 下次连接使用的协议。**保存后，下次主控进程启动也会应用该设置。**
+2. 确实需要切换 HTTP 与 HTTPS 时，保存位置和「证书管理」都会出现「重启面板服务」。通过 HTTPS 或本机回环地址打开，核对协议、地址和端口，输入管理员密码及已启用的两步验证码。替换或续签正在使用的 HTTPS 证书时，新连接直接使用新证书，无需重启。
+3. 面板仅重启 Web 服务，沿用原监听地址和端口，节点服务继续运行。直连时按新协议重新访问原端口，使用代理时同步调整回源协议。该操作不会执行待处理的数据库恢复计划。
+
+已绑定的 Tunnel 需要保留本机 HTTP 入口。面板不允许把非回环 HTTPS 监听直接降级为明文 HTTP。已配置独立 Cloudflare 回源入口时，证书变更即时生效，主监听不变。
 
 ### 独立 Cloudflare 回源入口
 
