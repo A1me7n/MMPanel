@@ -1,4 +1,4 @@
-# MMPanel 0.18.0 自用评估
+# MMPanel 0.18.1 自用评估
 
 **结论**　单人管理几台 VPS 的主要流程已经可用。可以从接入、观察、选方案、复核部署，一直走到按设备分发和更新订阅。首次使用建议保留独立的 SSH 通道和离线备份，先用一台可回退的机器。已支持恢复演练、节点协议体检及跨机批量部署，仍需关注实际设备线路和独立服务部署失败后的处理。套餐、计费与授权不属于自用验收范围。
 
@@ -13,7 +13,7 @@
 | VPS 管理和监控 | [只监控握手](../internal/api/agent_ws_test.go)、[延迟采样](../internal/api/monitor_rtt_test.go)、[历史存储](../internal/store/monitor_test.go)及[告警阈值](../internal/api/alerts_test.go)有测试 | 指标采集面向 Linux，磁盘只看根分区。断网期间没有 Agent 历史回填。尚未做大规模或长时间压力测试 |
 | 节点向导 | [五种推荐与冲突检查](../tests/node-profiles.test.mjs)、[服务端参数和端口](../internal/api/node_profiles_test.go)。桌面和窄屏浏览器完成添加、保存、失败重试 | 面板只知道登记的节点。主机进程、云安全组、NAT、公共网络质量需要另验 |
 | 节点部署 | [版本和成功回执](../internal/api/deployment_test.go)、[核心配置回退](../cmd/mmpanel/apply_test.go)、[默认证书诊断](../internal/api/deployment_tls_test.go)。[隔离实验](../tests/node-lab.sh)通过 13 组实际连接，含全部推荐方案 | 回环环境使用临时进程管理器。WireGuard 只验证客户端配置。Snell、ShadowTLS 未做端到端验证 |
-| 批量部署 | [单机事务与版本冲突](../internal/api/batch_test.go)、[向导和部分失败](../tests/node-batch.test.mjs)有测试。浏览器模拟两台保存四个草稿，失败后单台重试。Linux 隔离实测一批三条线路同时使用 Xray 和 sing-box，三条 HTTPS 回测通过 | 跨 VPS 按台执行。已成功机器保留各自结果 |
+| 批量部署 | [单机事务、12 种协议和版本冲突](../internal/api/batch_test.go)、[向导和部分失败](../tests/node-batch.test.mjs)有测试。本机浏览器与 SQLite 联调，向两台模拟 VPS 保存 8 条混合草稿。此前 Linux 隔离实测一批三条线路同时使用 Xray 和 sing-box，三条 HTTPS 回测通过 | 跨 VPS 按台执行。自定义组合未逐一实机部署 |
 | 主动体检 | [五种推荐方案](../tests/node-lab.sh)经实际内核请求隔离的 HTTPS 主控，[监听和规则识别](../cmd/mmpanel/diagnostics_test.go)有测试 | 云安全组不可直接读取，动态规则、旧版 Agent 与缺失内核会显示未确认。主控回测无法代表用户设备到 VPS 的路由 |
 | 备份恢复 | [重启演练](../tests/restore-lab.py)、[数据校验及回滚](../internal/store/restore_test.go)和[接口鉴权](../internal/api/backup_test.go)有测试 | 需主动重启，原库备份自行保管。业务数据恢复后需核对远端服务和证书 |
 | 订阅 | [按最近成功部署发布、预览与格式](../internal/api/subscriptions_test.go)、[过期及轮换](../internal/api/sub_links_test.go)、[失败限流和可信来源](../internal/api/sub_access_test.go)。浏览器验证了选择时间、单条复制、二维码 | 预览成功无法保证所有客户端版本都能导入。高级用户 UUID 链接沿用原逻辑。多个链接可指向相同节点凭据 |

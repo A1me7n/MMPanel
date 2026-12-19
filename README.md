@@ -1,4 +1,6 @@
-# MMPanel · 0.18.0
+# MMPanel · 0.18.1
+
+**0.18.1 更新**　[批量创建节点](docs/operations.md#多台-vps-批量部署)支持自定义方案、复制线路和逐台调整。可与推荐方案混选，每台每批最多 16 条。[在线更新](docs/updates.md)在新版本旁显示安装按钮，受限时直接说明原因和操作步骤。已有部署只需升级主控。
 
 **0.18.0 新增**　[一键接入 Cloudflare Tunnel](docs/tunnel.md)。用临时 HTTPS 登录，填一次 Cloudflare API 令牌，主控自动创建隧道并安装连接器。绑定面板域名并从新域名登录后，点「完成配置并关闭 IP 入口」，主控自动切换到本机监听。
 
@@ -72,7 +74,7 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 
 1. 点击「添加并获取安装命令」，或在已有服务器旁点击「安装」。选择一种模式，检查主控地址和脚本后，在对应节点上执行生成的命令。
 2. 自动安装要求节点为 Linux，具备 Bash、curl、sudo 和 systemd。脚本从 `/bin/mmpanel` 获取主控正在使用的程序，主控与节点需要相同的操作系统和 CPU 架构。跨架构部署时请从相同版本源码为节点单独构建。
-3. 回到面板确认服务器在线、接入模式正确，本版 Agent 版本为 `0.18.0`。Agent 首次采样建立计数基线，通常约 5 秒后显示首批指标。
+3. 回到面板确认服务器在线、接入模式正确，本版 Agent 版本为 `0.18.1`。Agent 首次采样建立计数基线，通常约 5 秒后显示首批指标。
 
 **安装命令包含专属令牌。** 每台 VPS 单独登记，同一令牌只运行一个 Agent。轮换令牌会断开原连接，需更新节点凭据并重启服务。切换模式时先停用原 Agent 服务，避免两个进程反复抢占连接。
 
@@ -91,6 +93,8 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 ## 完整管理功能
 
 「添加节点」提供日常直连、XHTTP 直连、域名接入、标准 TLS、UDP 线路五种[推荐方案](docs/personal-panel.md#如何选择节点)。也可自定义。面板会提示所选协议的端口、证书和客户端要求。提示只能反映已登记的节点，实际的主机监听、防火墙和云端规则需分别核对。
+
+在[批量创建](docs/operations.md#多台-vps-批量部署)中可以混选推荐和自定义方案。同一协议可复制多条，统一设置后逐台调整，预览并保存草稿，再复核部署。
 
 在「节点管理」选择完整管理的 VPS，新增节点并保存草稿。一个节点对应一个入站。点击「复核部署」，检查变更、目标机器和最终配置，再确认下发。部署会重新生成整台服务器上已启用入站的配置，并可能重启相关服务。复核后若草稿变化，面板会要求重新核对。
 
@@ -135,7 +139,7 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 3. **逐台升级 Agent** 时先选一台旧节点，保留原服务器记录和令牌。默认安装的机器可从「服务器管理 → 安装」重新获取原模式的命令并在节点上执行。已有完整 Agent 的机器请选择「完整管理」，无需再安装仅监控服务。确认新版本已连接并能显示指标后再升级其余节点。
 4. **回滚**时停止对应服务，换回备份的二进制和服务配置。若需回退数据库，将升级前快照另存为干净数据目录下的 `mmpanel.db`，用旧版本指向该目录启动。核对数据和节点后再恢复访问，保留升级后的目录以便排查。
 
-如需保留自定义服务单元，可只替换程序。以下示例使用 0.18.0 完整 Agent 的默认路径。先将与节点架构匹配、已核对来源和版本的新程序放在节点当前目录的 `./mmpanel`。旧版可能仍与主控共用同一个文件，请先用 `systemctl cat mmpanel-agent` 检查 `ExecStart`，避免误替换主控。
+如需保留自定义服务单元，可只替换程序。以下示例使用 0.18.1 完整 Agent 的默认路径。先将与节点架构匹配、已核对来源和版本的新程序放在节点当前目录的 `./mmpanel`。旧版可能仍与主控共用同一个文件，请先用 `systemctl cat mmpanel-agent` 检查 `ExecStart`，避免误替换主控。
 
 ```bash
 sudo install -m 0755 ./mmpanel /usr/local/bin/mmpanel-agent.new &&
@@ -185,7 +189,7 @@ sudo journalctl -u mmpanel-agent -n 30 --no-pager
 | GET / POST | `/api/certs`、`/api/settings` | 读取证书列表或上传 PEM、读取或保存设置 |
 | POST | `/api/certs/acme`、`/api/certs/acme-http` | DNS-01、HTTP-01 签发证书 |
 | POST | `/api/servers/{id}/diagnose` | 只读体检，选填 `?inbound_id=数字` 限定单一节点 |
-| POST | `/api/servers/{id}/batch-inbounds` | 带 `version` 和 `items` 原子创建单台机器的推荐草稿。部署另行确认 |
+| POST | `/api/servers/{id}/batch-inbounds` | 带 `version` 和 `items` 原子创建单台机器的 1–16 条草稿。自定义项使用 `profile=custom` 和 `protocol`、`transport`、`security`。部署另行确认 |
 | GET / POST | `/api/imports`、`/api/sources` | 列出或添加外部节点、HTTPS 订阅源 |
 | POST | `/api/imports/preview`、`/api/sources/preview` | 识别单条链接，或抓取并预览上游订阅 |
 | PUT / DELETE | `/api/imports/{id}`、`/api/sources/{id}` | 修改或移除外部节点及来源 |

@@ -3,6 +3,14 @@ dialog:has(.nb-wizard) {width:min(890px,96vw);overflow-wrap:anywhere}
 .nb-wizard .nb-targets,.nb-wizard .nb-profiles {grid-template-columns:repeat(2,minmax(0,1fr));max-height:30svh}
 .nb-wizard .nb-profiles {grid-template-columns:repeat(3,minmax(0,1fr));max-height:none}
 .nb-wizard .nb-profiles label {grid-template-columns:auto minmax(0,1fr)}
+.nb-wizard [data-action="add-custom"] {min-height:56px;border:1px dashed var(--acc);color:var(--primary);font-weight:600}
+.nb-wizard [data-action="add-custom"]:hover {background:color-mix(in srgb,var(--acc) 6%,transparent)}
+.nb-custom {display:grid;gap:10px;border:1px solid var(--line);border-radius:12px;padding:10px 14px 14px;background:var(--soft)}
+.nb-custom strong {color:var(--primary)}
+.nb-fields {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;grid-column:1/-1}
+.nb-fields :is(input,select) {width:100%}
+.nb-fields label {gap:4px}
+.nb-wizard .nb-line .nb-fields {grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
 .nb-wizard .nd-targets label {display:grid;gap:9px;padding:10px 12px}
 .nb-wizard button:not(.pri) {padding:7px 11px}
 .nb-wizard .nb-guides {display:grid;gap:8px;border-left:3px solid var(--acc);background:var(--soft);padding:12px}
@@ -21,12 +29,13 @@ dialog:has(.nb-wizard) {width:min(890px,96vw);overflow-wrap:anywhere}
 .nb-wizard .nd-diff {padding-block:5px}
 .nb-wizard :disabled {cursor:not-allowed}
 @media (min-width:791px) {
-  .nb-wizard .nb-line:not(:has(select)) {grid-template-columns:minmax(160px,1fr) minmax(220px,1.65fr) minmax(110px,.7fr)}
+  .nb-wizard .nb-line:not(:has(>label select)) {grid-template-columns:minmax(160px,1fr) minmax(220px,1.65fr) minmax(110px,.7fr)}
 }
 @media (max-width:790px) {
   .nb-wizard .nb-line {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
   .nb-wizard .nb-type {display:flex;align-items:center;gap:8px;grid-column:1/-1}
   .nb-wizard .nb-profiles {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .nb-fields,.nb-wizard .nb-line .nb-fields {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (max-width:570px) {
   dialog:has(.nb-wizard) {padding:15px}
@@ -34,7 +43,9 @@ dialog:has(.nb-wizard) {width:min(890px,96vw);overflow-wrap:anywhere}
   .nb-wizard .nd-steps span {display:grid;text-align:center;justify-items:center}
   .nb-wizard .nb-targets {grid-template-columns:minmax(0,1fr)}
   .nb-wizard .nb-profiles label {padding:9px;gap:6px}
-  .nb-wizard .nb-profiles label:last-child {grid-column:1/-1}
+  .nb-custom {padding:9px 10px 12px}
+  .nb-fields :is(input,select) {padding-inline:7px}
+  .nb-wizard .nb-line:has(>label select) {grid-template-columns:repeat(2,minmax(0,1fr))}
   .nb-wizard .nb-profiles small {font-size:11px}
   .nb-wizard .nb-vps {padding:11px}
   .nb-wizard [data-count] {font-size:12px}

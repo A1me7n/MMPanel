@@ -1,53 +1,123 @@
 import { api, esc, icon, modal } from './ui.js'
-import { profiles, portProtocol, proposedPort, conflict, suggestedCert } from './node-profiles.js'
+import {
+  profiles, portProtocol, proposedPort, conflict, suggestedCert, protocols, core, maxPort,
+  modesFor, transportsFor, transportName, securityName,
+} from './node-profiles.js'
 
 const address = server => server.node_domain || server.address || ''
 const localCert = '@local'
 const network = row => portProtocol(row.profile.protocol)
-const tls = row => row.profile.security === 'tls'
-const defaultName = (server, row) => `${server.name} · ${row.profile.title}-${row.port}`
+const limit = 16
+const tls = p => p.security === 'tls' && p.protocol !== 'shadowtls'
+const web = p => p.custom && ['ws', 'xhttp'].includes(p.transport)
+const defaultName = (server, {profile:p, port}) => core(p.protocol) === 'Snell'
+  ? `${server.id}-${p.protocol}-${port}`
+  : `${server.name} · ${p.custom ? protocols.get(p.protocol) : p.title}-${port}`
 
-export function prepareBatch(ctx, serverIDs, profileIDs, previous = []) {
-  const selected = profiles.filter(p => profileIDs.includes(p.id))
+function customProfile(p, i) {
+  const { protocol, transport, security } = p
+  return {
+    ...p, custom:true, title:`自定义 ${i + 1}`,
+    caption:`${protocols.get(protocol)} · ${transportName(protocol, transport)} · ${securityName(security)}`,
+  }
+}
+
+function prepareRow(profile, server, certs, old) {
+  // Preserve local overrides on Back, but propagate changed template fields.
+  const prev = old?.profile
+  const unchanged = key => prev && prev[key] === profile[key]
+  const row = { profile, port: profile.custom && profile.port ? Number(profile.port) : null }
+  if (unchanged('port') && unchanged('protocol') && old.port !== old.suggested) row.port = old.port
+  if (old && old.name !== defaultName(server, old)) row.name = old.name
+  if (tls(profile)) {
+    row.sni = unchanged('sni') && tls(prev) ? old.sni : profile.sni || ''
+    row.cert = unchanged('cert') && unchanged('sni') && tls(prev)
+      ? old.cert : profile.cert || suggestedCert(certs, row.sni.trim() || address(server))
+  }
+  if (web(profile)) {
+    for (const key of ['path','host']) row[key] = unchanged(key) && web(prev) ? old[key] : profile[key] || ''
+  }
+  return row
+}
+
+export function prepareBatch(ctx, serverIDs, profileIDs, previous = [], customs = []) {
+  const selected = [...profiles.filter(p => profileIDs.includes(p.id)), ...customs.map(customProfile)]
   return ctx.servers.filter(s => !s.monitor_only && serverIDs.includes(s.id)).map(server => {
     const before = ctx.deployments.find(p => p.server_id === server.id)
     const existing = ctx.inbounds.filter(n => n.server_id === server.id && n.enabled)
     const reserved = [...existing]
     const old = previous.find(g => g.server.id === server.id)
-    const rows = selected.map(profile => {
-      const row = old?.rows.find(r => r.profile.id === profile.id) || {
-        profile, port: proposedPort(profile, reserved, server.id),
-        cert: profile.security === 'tls' ? suggestedCert(ctx.certs, address(server)) : '', sni: '',
+    const rows = selected.map(p => prepareRow(p, server, ctx.certs, old?.rows.find(r => r.profile.id === p.id)))
+    const reserve = row => reserved.push({ id: row.profile.id, server_id: server.id, enabled: true, protocol: row.profile.protocol, port: Number(row.port) })
+    // A user-specified port takes precedence over a suggestion, even on a later line.
+    rows.filter(row => row.port != null).forEach(reserve)
+    for (const row of rows) {
+      if (row.port == null) {
+        const p = row.profile
+        row.port = proposedPort(p.custom ? {...p, port:24447} : p, reserved, server.id)
+        row.suggested = row.port
+        reserve(row)
       }
       row.name ??= defaultName(server, row)
-      reserved.push({ id: profile.id, server_id: server.id, enabled: true, protocol: profile.protocol, port: Number(row.port) })
-      return row
-    })
+    }
     return { server, before, existing, rows }
   })
 }
 
+function fieldProblem(p, row) {
+  if (web(p)) {
+    const path = row.path.trim()
+    if (path && (!path.startsWith('/') || /[\s\\#\x00-\x1f\x7f]|%(?![0-9a-f]{2})|%(?:0[0-9a-f]|1[0-9a-f]|7f)/i.test(path) ||
+      new TextEncoder().encode(path).length > 1024)) return '请求路径需以 / 开头，不能包含空白、#、反斜杠或无效转义，最多 1024 字节'
+  }
+  for (const key of ['host','sni']) {
+    if (key === 'host' ? !web(p) : !tls(p)) continue
+    const value = row[key].trim()
+    if (value && !validHost(value)) return `${key === 'host' ? 'Host' : 'SNI'} 请填完整域名或 IP，不含协议、端口和路径`
+  }
+  return ''
+}
+
+function validHost(value) {
+  if (value.includes(':')) {
+    try { return new URL(`http://[${value}]/`).hostname.startsWith('[') && !/[\s\[\]]/.test(value) }
+    catch { return false }
+  }
+  const host = value.replace(/\.$/, '')
+  if (/^[\d.]+$/.test(host)) return host.split('.').length === 4 && host.split('.').every(n => String(Number(n)) === n && Number(n) <= 255)
+  return host.length <= 253 && host.includes('.') && host.split('.').every(s => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(s))
+}
+
 export function rowProblem(group, row, certs) {
   const port = Number(row.port)
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return '端口范围为 1–65535'
+  const p = row.profile
+  if (!Number.isInteger(port) || port < 1 || port > maxPort(p.protocol)) return `端口范围为 1–${maxPort(p.protocol)}`
   if (!row.name.trim()) return '请填写节点名称'
+  if (core(p.protocol) === 'Snell' && !/^[a-z0-9-]{1,80}$/i.test(row.name.trim())) return '名称只能使用英文字母、数字和短横线，最多 80 个字符'
   const proposed = group.rows.map(r => ({
     id: r.profile.id, name: r.name.trim(), server_id: group.server.id,
     protocol: r.profile.protocol, enabled: true, port: Number(r.port),
   }))
   const others = [...group.existing, ...proposed.filter(n => n.id !== row.profile.id)]
-  if (others.some(n => n.name === row.name.trim())) return '同一 VPS 已使用该名称'
+  if (p.protocol === 'wireguard' && others.some(n => n.protocol === 'wireguard')) return 'WireGuard 共用固定网段，每台 VPS 只可启用一条'
   if (conflict(others, group.server.id, row.profile.protocol, port)) return `${network(row)} ${port} 已被占用`
-  if (tls(row) && row.cert !== localCert) {
+  if (others.some(n => n.name === row.name.trim())) return '同一 VPS 已使用该名称'
+  if (tls(p) && row.cert !== localCert) {
     if (!row.cert) return '请选择证书或明确使用节点默认路径'
     if (!certs.some(c => c.name === row.cert && c.not_after * 1000 > Date.now())) return '证书已失效，请重新选择'
   }
-  return ''
+  return fieldProblem(p, row)
 }
 
 function requestItem(row) {
-  const item = { name: row.name.trim(), profile: row.profile.id, port: Number(row.port) }
-  if (tls(row)) {
+  const p = row.profile
+  const item = { name: row.name.trim(), profile: p.custom ? 'custom' : p.id, port: Number(row.port) }
+  if (p.custom) Object.assign(item, {protocol:p.protocol, transport:p.transport, security:p.security})
+  if (web(p)) {
+    if (row.path.trim()) item.path = row.path.trim()
+    if (row.host.trim()) item.host = row.host.trim()
+  }
+  if (tls(p)) {
     if (row.cert === localCert) item.default_cert = true
     else item.cert_name = row.cert
     if (row.sni.trim()) item.sni = row.sni.trim()
@@ -128,16 +198,58 @@ function choice(item, checked) {
     <span><strong>${item.title}</strong><small>${item.caption}</small></span></label>`
 }
 
-function lineEditor(row, certs, i) {
-  const certOptions = certs.map(c => `<option value="${esc(c.name)}" ${row.cert === c.name ? 'selected' : ''} ${c.not_after * 1000 > Date.now() ? '' : 'disabled'}>
-    ${esc(c.name)} · ${esc(c.domain)}${c.not_after * 1000 > Date.now() ? '' : '（已失效）'}</option>`).join('')
-  return `<div class="nb-line" data-line="${i}">
-    <div class="nb-type"><b>${row.profile.title}</b><small>${row.profile.caption}</small></div>
-    <label>节点名称<input name="name" maxlength="80" value="${esc(row.name)}"></label>
-    <label>${network(row)} 端口<input name="port" type="number" inputmode="numeric" min="1" max="65535" value="${esc(row.port)}"></label>
-    ${tls(row) ? `<label>证书<select name="cert"><option value="">选择证书</option>
+function extraFields(p, row, certs, shared = false) {
+  const certOptions = tls(p) ? certs.map(c => `<option value="${esc(c.name)}" ${row.cert === c.name ? 'selected' : ''} ${c.not_after * 1000 > Date.now() ? '' : 'disabled'}>
+    ${esc(c.name)} · ${esc(c.domain)}${c.not_after * 1000 > Date.now() ? '' : '（已失效）'}</option>`).join('') : ''
+  return `${tls(p) ? `<label>证书<select name="cert"><option value="">${shared ? '逐台匹配证书' : '选择证书'}</option>
       <option value="${localCert}" ${row.cert === localCert ? 'selected' : ''}>使用节点默认路径</option>${certOptions}</select></label>
       <label>SNI<input name="sni" value="${esc(row.sni)}" placeholder="默认使用节点地址"></label>` : ''}
+    ${web(p) ? `<label>请求路径<input name="path" value="${esc(row.path)}" placeholder="${p.transport === 'xhttp' ? '留空逐条生成' : '默认 /'}"></label>
+      <label>Host<input name="host" value="${esc(row.host)}" placeholder="可选，域名或 IP"></label>` : ''}`
+}
+
+function selector(label, key, value, options) {
+  return `<label>${label}<select name="${key}" ${options.length === 1 ? 'disabled' : ''}>
+    ${options.map(([k,v]) => `<option value="${k}" ${value === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}
+    </select></label>`
+}
+
+function customHint(p) {
+  if (p.protocol === 'wireguard') return '每台仅可启用一条。部署会使用 172.19.0.0/24，并通过 wg-quick 添加转发与 NAT 规则。'
+  if (core(p.protocol) === 'Snell') return '内置安装包适用于 Linux AMD64。' + (p.protocol === 'shadowtls' ? '下一 TCP 端口会留给本机 Snell。' : '')
+  if (['socks','shadowsocks'].includes(p.protocol) && (p.security !== 'none' || p.transport !== 'tcp')) return '当前订阅无法完整导出此组合，需要在客户端手动配置。'
+  if (p.transport === 'xhttp') return (p.protocol === 'vless' ? 'sing-box' : 'Clash 和 sing-box') + ' 订阅会跳过此组合，请确认客户端支持 XHTTP。'
+  if (['socks','vless'].includes(p.protocol) && p.security === 'none') return '该组合不加密连接，请在可信网络中使用。'
+  return ''
+}
+
+function customEditor(p, i, certs) {
+  const hint = customHint(p)
+  return `<section class="nb-custom" data-custom="${i}">
+    <div class="between"><strong>自定义 ${i + 1} · ${core(p.protocol)}</strong>
+      <div class="row">
+        ${p.protocol === 'wireguard' ? '' : `<button data-action="duplicate" aria-label="复制自定义方案 ${i + 1}">复制一条</button>`}
+        <button class="plain" data-action="remove" aria-label="移除自定义方案 ${i + 1}">移除</button>
+      </div></div>
+    <div class="nb-fields">
+      ${selector('协议', 'protocol', p.protocol, [...protocols])}
+      ${selector('传输方式', 'transport', p.transport, transportsFor(p.protocol).map(t => [t, transportName(p.protocol, t)]))}
+      ${selector('安全层', 'security', p.security, modesFor(p.protocol).map(s => [s, securityName(s)]))}
+      <label>统一端口<input type="number" name="port" min="1" max="${maxPort(p.protocol)}" inputmode="numeric" value="${esc(p.port)}" placeholder="留空自动分配"></label>
+      ${extraFields(p, p, certs, true)}
+    </div>
+    ${hint ? `<small>${hint}</small>` : ''}
+    <small class="warn" role="status"></small>
+  </section>`
+}
+
+function lineEditor(row, certs, i) {
+  const p = row.profile
+  return `<div class="nb-line" data-line="${i}">
+    <div class="nb-type"><b>${p.title}</b><small>${p.caption}</small></div>
+    <label>节点名称<input name="name" maxlength="80" value="${esc(row.name)}"></label>
+    <label>${network(row)} 端口<input name="port" type="number" inputmode="numeric" min="1" max="${maxPort(p.protocol)}" value="${esc(row.port)}"></label>
+    ${web(p) ? `<div class="nb-fields">${extraFields(p, row, certs)}</div>` : extraFields(p, row, certs)}
     <small class="warn" role="status"></small>
   </div>`
 }
@@ -146,14 +258,16 @@ function linePreview(row) {
   const certificate = row.cert === localCert ? '节点默认路径' : row.cert
   return `<div class="nd-diff"><b>${esc(row.name)}</b><span>${row.profile.caption}</span>
     <code>${network(row)} ${esc(row.port)}</code>
-    ${tls(row) ? `<small>证书 · ${esc(certificate)} / SNI · ${esc(row.sni || '节点地址')}</small>` : ''}
+    ${tls(row.profile) ? `<small>证书 · ${esc(certificate)} / SNI · ${esc(row.sni.trim() || '节点地址')}</small>` : ''}
+    ${web(row.profile) ? `<small>路径 · ${esc(row.path.trim() || (row.profile.transport === 'xhttp' ? '自动生成' : '/'))}　Host · ${esc(row.host.trim() || '默认')}</small>` : ''}
   </div>`
 }
 
 export function batchWizard(ctx, current) {
   const targets = ctx.servers.filter(s => !s.monitor_only)
   let serverIDs = current && !current.monitor_only ? [current.id] : []
-  let profileIDs = [profiles[0].id]
+  let profileIDs = [], sequence = 0
+  const customs = []
   let groups = [], step = 0, busy = false, dirty = false, progress = '', readError = ''
   const box = modal('批量创建节点', '<section class="nb-wizard stack"></section>')
   const view = box.querySelector('.nb-wizard')
@@ -180,17 +294,33 @@ export function batchWizard(ctx, current) {
       ${serverTitle(s)}<small>${s.online ? '在线' : '离线'}${ctx.deployments.find(p => p.server_id === s.id)?.changes?.length ? ' · 有草稿' : ''}</small>
       </label>`).join('')}</div>
     <p class="muted">仅显示完整管理的 VPS。离线可保存草稿，恢复连接后再部署。</p>
-    <h3>为每台 VPS 添加以下线路</h3>
-    <div class="nd-targets nb-profiles">${profiles.map(p => choice(p, profileIDs.includes(p.id))).join('')}</div>
+    <div class="between"><h3>为每台 VPS 添加线路</h3><small>可混选推荐与自定义方案，每台最多 ${limit} 条</small></div>
+    <div class="nd-targets nb-profiles">${profiles.map(p => choice(p, profileIDs.includes(p.id))).join('')}
+      <button data-action="add-custom">${icon('plus')} 自定义方案</button>
+    </div>
     <div class="nb-guides muted"></div>
-    <div class="between nd-bottom"><b data-count></b><button class="pri" data-action="edit">配置线路${icon('next')}</button></div>`
+    ${customs.length ? `<p class="muted">以下参数应用到每台 VPS，下一步可以逐台调整。主控会为每条线路单独生成凭据。</p>
+      ${customs.map((p,i) => customEditor(p,i,ctx.certs)).join('')}` : ''}
+    <div class="between nd-bottom"><b data-count aria-live="polite"></b><button class="pri" data-action="edit">配置线路${icon('next')}</button></div>`
   }
 
   function count() {
     serverIDs = Array.from(view.querySelectorAll('[data-vps]:checked'), e => Number(e.dataset.vps))
     profileIDs = Array.from(view.querySelectorAll('[data-profile]:checked'), e => e.dataset.profile)
-    get('[data-count]').textContent = `${serverIDs.length} 台 × ${profileIDs.length} 种 = ${serverIDs.length * profileIDs.length} 条线路`
-    get('[data-action="edit"]').disabled = !serverIDs.length || !profileIDs.length
+    const lines = profileIDs.length + customs.length
+    let valid = serverIDs.length > 0 && lines > 0 && lines <= limit
+    customs.forEach((p, i) => {
+      const card = get(`[data-custom="${i}"]`)
+      const message = !card.querySelector('[name=port]').validity.valid ? `端口范围为 1–${maxPort(p.protocol)}`
+        : p.protocol === 'wireguard' && customs.filter(c => c.protocol === 'wireguard').length > 1
+          ? '每台 VPS 仅可启用一条 WireGuard' : fieldProblem(p, p)
+      if (message) valid = false
+      card.querySelector('.warn').textContent = message
+    })
+    get('[data-count]').textContent = `${serverIDs.length} 台 × ${lines} 条 = ${serverIDs.length * lines} 条线路`
+    for (const button of view.querySelectorAll('[data-action="add-custom"],[data-action="duplicate"]')) button.disabled = lines >= limit
+    for (const input of view.querySelectorAll('[data-profile]')) input.disabled = !input.checked && lines >= limit
+    get('[data-action="edit"]').disabled = !valid
     get('.nb-guides').innerHTML = profiles.filter(p => profileIDs.includes(p.id)).map(p => `<p><b>${p.title}</b> · ${p.detail}</p>`).join('')
   }
 
@@ -260,7 +390,9 @@ export function batchWizard(ctx, current) {
       ${readError ? `<p class="nd-notice nd-error">${esc(readError)}</p>` : ''}
       ${groups.map(card).join('')}
       ${!busy ? `${open().length ? `<div class="row"><button data-action="fix">修改未保存项</button><button data-action="retry">重试保存 ${open().length} 台</button></div>` : ''}
-      ${ready().length ? `<label class="nd-confirm"><input type="checkbox" data-confirm>我已核对所选 VPS 的完整变更，允许覆盖现有配置并重启相关服务。部署不会开放防火墙端口。</label>` : ''}
+      ${ready().length ? `${ready().some(g => [...g.existing,...g.rows.map(r => r.profile)].some(p => p.protocol === 'wireguard'))
+        ? '<p class="nd-notice">WireGuard 启动时会为隧道配置转发和 NAT 规则，请核对网段与已有防火墙规则。</p>' : ''}
+        <label class="nd-confirm"><input type="checkbox" data-confirm>我已核对所选 VPS 的完整变更，允许覆盖现有配置并重启相关服务。部署不会开放入站端口。</label>` : ''}
       <div class="between nd-bottom"><button data-action="close">${done === groups.length ? '完成' : '关闭并保留草稿'}</button>
         ${ready().length ? '<button class="pri" disabled data-action="deploy"></button>' : ''}
       </div>` : '<p class="muted">正在逐台处理，请勿关闭页面。</p>'}`
@@ -317,8 +449,25 @@ export function batchWizard(ctx, current) {
 
   view.oninput = event => {
     const el = event.target
-    if (!step) count()
-    else if (step === 1) {
+    if (!step) {
+      const card = el.closest('[data-custom]')
+      if (card) {
+        const i = Number(card.dataset.custom)
+        const p = customs[i]
+        p[el.name] = el.value
+        if (['protocol','transport','security'].includes(el.name)) {
+          if (el.name === 'protocol') {
+            p.transport = transportsFor(p.protocol)[0]
+            p.security = modesFor(p.protocol)[0]
+          }
+          if (!tls(p)) p.cert = p.sni = ''
+          if (!web(p)) p.path = p.host = ''
+          card.outerHTML = customEditor(p, i, ctx.certs)
+          get(`[data-custom="${i}"] [name="${el.name}"]`).focus({preventScroll:true})
+        }
+      }
+      count()
+    } else if (step === 1) {
       const group = open()[Number(el.closest('[data-group]').dataset.group)]
       const line = el.closest('[data-line]')
       const row = group.rows[Number(line.dataset.line)]
@@ -343,10 +492,24 @@ export function batchWizard(ctx, current) {
     const button = event.target.closest('button[data-action]')
     if (busy || !button || button.disabled) return
     const action = button.dataset.action
+    if (action === 'add-custom' || action === 'duplicate') {
+      const source = action === 'duplicate' ? customs[Number(button.closest('[data-custom]').dataset.custom)]
+        : { custom:true, protocol:'vless', transport:'tcp', security:'reality', cert:'', sni:'', path:'', host:'' }
+      customs.push({ ...source, id:`custom-${++sequence}`, port:'' })
+      render(false)
+      const card = get(`[data-custom="${customs.length - 1}"]`)
+      card.scrollIntoView({block:'center'})
+      card.querySelector('select').focus({preventScroll:true})
+      return
+    }
+    if (action === 'remove') {
+      customs.splice(Number(button.closest('[data-custom]').dataset.custom), 1)
+      return render(false)
+    }
     if (['online','all','clear'].includes(action)) {
       serverIDs = targets.filter(s => action === 'all' || action === 'online' && s.online).map(s => s.id)
     } else if (action === 'edit') {
-      groups = prepareBatch(ctx, serverIDs, profileIDs, groups)
+      groups = prepareBatch(ctx, serverIDs, profileIDs, groups, customs)
       step = 1
     } else if (action === 'back') step = step === 1 && locked() ? 3 : step - 1
     else if (action === 'preview') { if (validate()) step = 2 }

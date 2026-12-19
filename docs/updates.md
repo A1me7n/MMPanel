@@ -11,16 +11,28 @@
 
 已配置的主控环境变量 `MMPANEL_GITHUB_TOKEN` 仍然有效。如果提示 GitHub 身份验证失败，请移除或更新旧令牌并重启主控进程。若匿名请求遇到频率限制，可稍后重试。更新信任 GitHub 上的仓库发布权限和平台提供的摘要，请保护有发布权限的账号。
 
+## 发现新版却看不到安装按钮
+
+v0.17.1 和 v0.18.0 会在公网 HTTP 页面隐藏「复核并安装」。从 v0.18.1 起，发现新版后按钮会显示在版本号旁，暂时无法安装时可在「检查更新」下方查看原因。可以用已配置的 HTTPS 域名登录。若主控仍在 `0.0.0.0:12889` 提供 HTTP，也可以在自己电脑的终端执行下面的命令，把 `用户@主控IP` 换成实际 SSH 登录地址。
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18089:127.0.0.1:12889 用户@主控IP
+```
+
+保持终端开启，打开[本地更新页](http://127.0.0.1:18089/#/updates)，重新登录并检查更新。升级完成后按 Ctrl+C 关闭转发。全程无需修改监听地址或开放新端口。
+
+如果仍不能安装，查看「当前仅可检查版本」下的提示。旧版把提示放在发布说明下方。若提示与 systemd 有关，参见[启用安装](#启用安装)。
+
 ## 从旧版首次免令牌升级
 
 0.15.0 至 0.17.0 的网页仍会要求令牌。0.17.1 已能匿名更新，若只能通过公网 HTTP 访问，网页会限制安装。使用标准安装脚本部署的主控，可先下载数据库备份、确认没有待恢复计划并保留 SSH，然后在主控机的新目录执行一次以下命令。安装脚本保留原端口和数据目录，运行中的主控会重启。
 
 ```bash
-git clone --depth 1 --branch v0.18.0 https://github.com/A1me7n/MMPanel.git MMPanel-0.18.0 &&
-  cd MMPanel-0.18.0 && sudo bash ./install.sh
+git clone --depth 1 --branch v0.18.1 https://github.com/A1me7n/MMPanel.git MMPanel-0.18.1 &&
+  cd MMPanel-0.18.1 && sudo bash ./install.sh
 ```
 
-登录后核对版本为 0.18.0。原先使用 `0.0.0.0:12889` 的 HTTP 主控，可在核对证书指纹后用同一端口的临时 HTTPS 进入 [Tunnel 向导](tunnel.md)。也可以使用发布页的 [Linux 程序和对应摘要](https://github.com/A1me7n/MMPanel/releases/tag/v0.18.0)，按[二进制升级步骤](install.md#已有-linux-二进制)安装。容器和自定义部署请按原方式更新。
+登录后核对版本为 0.18.1。原先使用 `0.0.0.0:12889` 的 HTTP 主控，可在核对证书指纹后用同一端口的临时 HTTPS 进入 [Tunnel 向导](tunnel.md)。也可以使用发布页的 [Linux 程序和对应摘要](https://github.com/A1me7n/MMPanel/releases/tag/v0.18.1)，按[二进制升级步骤](install.md#已有-linux-二进制)安装。容器和自定义部署请按原方式更新。
 
 ## 启用安装
 

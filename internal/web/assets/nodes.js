@@ -1,15 +1,13 @@
 import { api, esc, icon, modal, toast } from './ui.js'
 import { size } from './charts.js'
-import { profiles, portProtocol, conflict, proposedPort, suggestedCert } from './node-profiles.js'
+import {
+  profiles, portProtocol, conflict, proposedPort, suggestedCert, core, protocols,
+  transportsFor, modesFor, transportName, securityName, maxPort,
+} from './node-profiles.js'
 import { batchWizard } from './node-batch.js'
 import { importAction, importEditor, importedGroup } from './node-import.js'
 import { sourceAction, sourceEditor } from './sources.js'
 
-const protocols = new Map([
-  ['vless', 'VLESS'], ['vmess', 'VMess'], ['trojan', 'Trojan'], ['shadowsocks', 'Shadowsocks'],
-  ['socks', 'SOCKS5'], ['hysteria2', 'Hysteria2'], ['anytls', 'AnyTLS'], ['tuic', 'TUIC'],
-  ['wireguard', 'WireGuard'], ['snell', 'Snell v4'], ['snell5', 'Snell v5'], ['shadowtls', 'Snell + ShadowTLS'],
-])
 const statuses = new Map([
   ['unverified', '待核对'], ['pending', '待部署'], ['synced', '已同步'],
   ['failed', '部署失败'], ['deploying', '部署中'],
@@ -17,13 +15,6 @@ const statuses = new Map([
 const changes = new Map([['added', '新增'], ['changed', '修改'], ['removed', '移除']])
 const protocolName = p => protocols.get(p) || p
 const date = at => at ? new Date(at * 1000).toLocaleString('zh-CN', { hour12: false }) : '暂无记录'
-const core = p => {
-  if (['anytls', 'tuic', 'hysteria2'].includes(p)) return 'sing-box'
-  if (p === 'wireguard') return 'wg-quick'
-  if (['snell', 'snell5', 'shadowtls'].includes(p)) return 'Snell'
-  return 'Xray'
-}
-const transportName = (p, t) => !t || t==='tcp' ? portProtocol(p) : t.toUpperCase()
 const chip = (label, tone = '') => `<span class="tag nd-chip ${tone}">${esc(label)}</span>`
 const options = list => [...list].map(([key, name]) => `<option value="${esc(key)}">${esc(name)}</option>`).join('')
 
@@ -355,15 +346,10 @@ function nodeEditor({ servers, inbounds, certs, refresh }, current, item = {}) {
   }
   function configure() {
     const p = protocol.value
-    const flexible = core(p) === 'Xray'
-    const securityModes = {
-      vless:['reality', 'tls', 'none'], vmess:['tls', 'none'], shadowsocks:['none','tls'], socks:['none','tls'],
-      snell:['none'], snell5:['none'], wireguard:['none'],
-    }
-    const modes = editing ? [item.security] : securityModes[p] || ['tls']
-    const transports = editing ? [item.transport] : flexible ? ['tcp', 'ws', 'xhttp'] : ['tcp']
+    const modes = editing ? [item.security] : modesFor(p)
+    const transports = editing ? [item.transport] : transportsFor(p)
     transport.innerHTML = options(transports.map(t => [t, transportName(p, t)]))
-    security.innerHTML = options(modes.map(s => [s, s === 'none' ? '无' : s.toUpperCase()]))
+    security.innerHTML = options(modes.map(s => [s, securityName(s)]))
     transport.disabled = transports.length === 1
     security.disabled = modes.length === 1
   }
@@ -394,7 +380,7 @@ function nodeEditor({ servers, inbounds, certs, refresh }, current, item = {}) {
     for (const label of form.querySelectorAll('[data-path]')) label.hidden = !path()
     const network = portProtocol(protocol.value)
     get('[data-network]').textContent = network
-    port.max = protocol.value==='shadowtls' ? '65534' : '65535'
+    port.max = maxPort(protocol.value)
     const duplicate = conflict(inbounds, server.id, protocol.value, port.value, item.id)
     const notice = get('[data-warning]')
     if (!editing) {

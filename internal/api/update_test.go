@@ -29,9 +29,22 @@ func TestControllerUpdateAccess(t *testing.T) {
 		c.request("POST", path, nil, 401)
 	}
 	c.login()
+	c.app.listener.Store(&listenerInfo{Address: "0.0.0.0:12889", SetupHTTPS: true})
 	status := c.request("GET", "/api/update", nil, 200).Body.String()
+	if !strings.Contains(status, `"setup_https":true`) || !strings.Contains(status, `"panel_port":"12889"`) {
+		t.Fatal("missing local and HTTPS update entry information")
+	}
 	if !strings.Contains(status, Version) || !strings.Contains(status, `"configured":true`) || strings.Contains(status, "read-only-example") {
 		t.Fatalf("unexpected configuration: %s", status)
+	}
+	for _, listener := range []*listenerInfo{
+		{Address: "127.0.0.1:12889", TLS: true},
+		{Address: "192.0.2.1:12889"},
+	} {
+		c.app.listener.Store(listener)
+		if !strings.Contains(c.request("GET", "/api/update", nil, 200).Body.String(), `"panel_port":""`) {
+			t.Fatal("offered an unavailable loopback HTTP endpoint")
+		}
 	}
 	for _, path := range []string{"/api/update/check", "/api/update/apply"} {
 		c.request(http.MethodPost, path, map[string]string{"url": "https://example.org/"}, 400)

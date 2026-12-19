@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"runtime"
@@ -22,7 +23,22 @@ func (a *API) hUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	if status, err := a.st.RestoreStatus(); err != nil || status.Plan != nil {
 		reason = "请先完成或取消现有的数据库恢复计划。"
 	}
-	writeJSON(w, map[string]any{"ok": true, "version": Version, "os": runtime.GOOS, "arch": runtime.GOARCH, "disabled": reason, "configured": os.Getenv("MMPANEL_GITHUB_TOKEN") != "", "state": st, "busy": a.updating.Load(), "totp": a.totpEnabled()})
+	var port string
+	var setupHTTPS bool
+	if l := a.listener.Load(); l != nil && !l.TLS {
+		// The SSH example forwards to 127.0.0.1 over HTTP.
+		host, p, err := net.SplitHostPort(l.Address)
+		if err == nil && (host == "127.0.0.1" || setupLoopback(l.Address) != "") {
+			port = p
+		}
+		setupHTTPS = l.SetupHTTPS
+	}
+	writeJSON(w, map[string]any{
+		"ok": true, "version": Version, "os": runtime.GOOS, "arch": runtime.GOARCH,
+		"disabled": reason, "configured": os.Getenv("MMPANEL_GITHUB_TOKEN") != "",
+		"state": st, "busy": a.updating.Load(), "totp": a.totpEnabled(),
+		"panel_port": port, "setup_https": setupHTTPS,
+	})
 }
 
 type updateRequest struct {

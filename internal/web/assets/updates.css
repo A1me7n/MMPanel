@@ -4,6 +4,10 @@
 .upd-mark svg {width:26px;height:26px}
 .upd details {border-top:1px solid var(--line);padding-top:14px}
 .upd .upd-release,.upd pre {background:var(--soft);padding:18px;border-radius:12px}
+.upd .upd-help {display:grid;gap:8px;min-width:0;padding:14px 16px;border-left:3px solid var(--gold);border-radius:8px;background:color-mix(in srgb,var(--gold) 8%,var(--surface))}
+.upd .upd-help details {min-width:0;padding-top:8px}
+.upd .upd-help pre {margin:8px 0}
+.upd [data-install][aria-describedby]:disabled {cursor:not-allowed}
 .upd .upd-release p,.upd pre {white-space:pre-wrap}
 .upd code,.upd p,.upd pre,.upd small {overflow-wrap:anywhere}
 .upd code {font:13px/1.6 var(--mono)}

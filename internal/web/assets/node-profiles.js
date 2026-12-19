@@ -1,3 +1,24 @@
+// The single-node editor and the batch wizard offer the same protocol options.
+export const protocols = new Map([
+  ['vless', 'VLESS'], ['vmess', 'VMess'], ['trojan', 'Trojan'], ['shadowsocks', 'Shadowsocks'],
+  ['socks', 'SOCKS5'], ['hysteria2', 'Hysteria2'], ['anytls', 'AnyTLS'], ['tuic', 'TUIC'],
+  ['wireguard', 'WireGuard'], ['snell', 'Snell v4'], ['snell5', 'Snell v5'], ['shadowtls', 'Snell + ShadowTLS'],
+])
+export function core(p) {
+  if (['anytls', 'tuic', 'hysteria2'].includes(p)) return 'sing-box'
+  if (p === 'wireguard') return 'wg-quick'
+  if (['snell', 'snell5', 'shadowtls'].includes(p)) return 'Snell'
+  return 'Xray'
+}
+export const transportName = (p, t) => !t || t === 'tcp' ? portProtocol(p) : t.toUpperCase()
+export const securityName = s => s === 'none' ? '无' : s.toUpperCase()
+export const transportsFor = p => core(p) === 'Xray' ? ['tcp', 'ws', 'xhttp'] : ['tcp']
+export const modesFor = p => ({
+  vless:['reality', 'tls', 'none'], vmess:['tls', 'none'], shadowsocks:['none','tls'], socks:['none','tls'],
+  snell:['none'], snell5:['none'], wireguard:['none'],
+})[p] || ['tls']
+export const maxPort = p => p === 'shadowtls' ? 65534 : 65535
+
 // Presets only set the fields understood by the existing node editor.
 // Keys, UUIDs and XHTTP paths are generated on the controller at save time.
 export const profiles = [
@@ -47,7 +68,7 @@ export function proposedPort(profile, nodes, serverID) {
   // Avoid ports already claimed in the panel. Other software, security groups
   // and NAT mappings are not inventoried by the controller.
   for(const n of options) if(!conflict(nodes,serverID,profile.protocol,n))return n
-  for(let n=profile.id==='ws'?24447:profile.port;n<=65535;n++){
+  for(let n=profile.id==='ws'?24447:profile.port;n<=maxPort(profile.protocol);n++){
     if(!conflict(nodes,serverID,profile.protocol,n))return n
   }
   return ''
