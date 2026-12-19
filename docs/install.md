@@ -1,4 +1,4 @@
-# 安装和更新主控
+# 安装、更新和卸载主控
 
 适用于带 systemd 的 Linux AMD64 或 ARM64。主控安装脚本只管理 `mmpanel.service`。添加节点、安装 Agent、修改防火墙和 DNS 均需单独操作。
 
@@ -78,8 +78,31 @@ sudo env MMPANEL_REF="$ref" bash ./install.sh
 - 升级保留已有服务单元、端口、覆盖配置和启停状态。如果旧服务监听公网，升级后仍沿用原来的监听范围。已有端口与 `--port` 不一致时，请省略该参数。修改监听地址或端口需单独调整 systemd 配置。
 - 新版本启动失败时自动尝试还原旧程序、数据库和服务状态。检查 `sudo systemctl status mmpanel --no-pager` 和安装输出中的备份目录。手动恢复前请先停服并保存失败现场。同一数据库只能由一个主控使用。
 
+## 卸载和重装
+
+适用于一键脚本安装、以 `mmpanel` 用户运行的标准 systemd 主控。在主控机操作，保留独立 SSH 入口。建议先下载一份数据库备份保存在其他设备。Docker、手动运行、旧版 root 服务和自定义部署请按原部署方式管理。
+
+旧版脚本和已经下载的旧离线包不含卸载功能。无需先升级主控，在主控机空目录下载当前脚本即可。以下命令只预览，不会停服。
+
+```bash
+curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/A1me7n/MMPanel/main/install.sh -o install.sh &&
+  sudo bash ./install.sh --uninstall --dry-run
+```
+
+确认要卸载后运行以下命令。它会立即执行，无需再次确认。
+
+```bash
+sudo bash ./install.sh --uninstall
+```
+
+- 停止并禁用 `mmpanel.service`，移除 `/etc/systemd/system/mmpanel.service` 和 `/usr/local/bin/mmpanel`。面板和订阅停止访问，证书自动续期暂停。主控托管的 cloudflared 随主控停止。
+- 保留 `/opt/mmpanel/data`、`/opt/mmpanel/backups`、系统账号、systemd 覆盖配置和源码目录。原服务文件保存在仅 root 可访问的 `/opt/mmpanel/.uninstalled/mmpanel.service`。保留的数据中可能包含私钥和令牌，仍需妥善保护。
+- 不会卸载完整管理或仅监控 Agent、停止已部署的节点内核、改动防火墙、删除独立 cloudflared 服务或清理 Cloudflare 端的 Tunnel 与 DNS 记录。若旧 Agent 共用主控程序，脚本会在停服前拒绝卸载，请先将 Agent 迁移到独立程序。
+- 再次卸载不会删除保留数据。重装用当前版本的安装脚本执行 `sudo bash ./install.sh`，无需指定端口。脚本先备份数据，再恢复原服务配置、启用并启动主控。使用原账号和原入口登录。若主控原先仅监听回环，仍可用 SSH 转发访问。
+- 用本次修改后的打包脚本新生成的离线包也支持 `sudo bash ./MMPanel-install-linux-amd64.sh --uninstall --dry-run` 和 `--uninstall`。ARM64 请替换对应文件名。
+
 ## 回归检查
 
 Linux 上可用 `sudo bash tests/install-linux.sh bin/MMPanel-install-linux-amd64.sh` 验证自包含安装包。需要允许独立的挂载、网络、PID 命名空间，并安装 Bash、util-linux、iproute2 和 curl。该测试运行真实主控，将主机配置路径隔离到临时内存盘，用脚本模拟 systemd，检查首次启动、非特权运行、管理接口权限和升级备份。
 
-在项目根目录运行 `bash tests/install-smoke.sh`。测试在临时目录中模拟系统服务和网络请求，覆盖首次安装、参数错误、SHA256 和架构错误、保留设置、意外中断后的回退及已停用状态。Linux 上可追加已验证来源的程序路径，例如 `bash tests/install-smoke.sh ./bin/mmpanel-linux-amd64`，实际运行二进制的帮助命令。此测试不会启用真实 systemd 服务。
+在项目根目录运行 `bash tests/install-smoke.sh`。测试在临时目录中模拟系统服务和网络请求，覆盖首次安装、参数错误、SHA256 和架构错误、保留设置、意外中断后的回退、已停用状态、卸载预览、共享程序保护、重复卸载及重装。Linux 上可追加已验证来源的程序路径，例如 `bash tests/install-smoke.sh ./bin/mmpanel-linux-amd64`，实际运行二进制的帮助命令。此测试不会启用真实 systemd 服务。

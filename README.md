@@ -32,6 +32,16 @@ git clone --depth 1 https://github.com/A1me7n/MMPanel.git && cd MMPanel && sudo 
 
 新装的 systemd 主控默认监听 `0.0.0.0:12889`，请先用安全组或防火墙限制为自己的管理 IP。脚本不会自动放行端口。首次打开 `https://主控IP:12889/#/domains`，核对临时自签证书的 SHA-256 指纹后登录。执行 `sudo journalctl -u mmpanel -n 40 --no-pager` 可查看首次登录信息和指纹。已有部署升级时保留原启动参数。详见[安装、升级与回退](docs/install.md)和[项目现状与验证范围](docs/readiness.md)。
 
+## 一键卸载主控
+
+在使用一键脚本安装的 Linux 主控机上执行。**面板、订阅和主控托管的 Tunnel 连接器将停止，数据、证书和备份会保留。** 想先预览，在命令末尾加 `--dry-run`。
+
+```bash
+curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/A1me7n/MMPanel/main/install.sh | sudo bash -s -- --uninstall
+```
+
+已有最新源码时可直接执行 `sudo bash ./install.sh --uninstall`。无需升级主控。不会卸载 Agent、删除节点服务、改动防火墙或清理 Cloudflare 记录。重装时运行新版 `sudo bash ./install.sh` 即可沿用原配置和数据。详见[卸载和重装](docs/install.md#卸载和重装)。
+
 ## 启动主控
 
 从源码构建需要 Go 1.26.0 或更高版本，首次构建需下载模块。以下命令在 Linux 的项目根目录执行。无需安装 Node.js 或独立数据库。

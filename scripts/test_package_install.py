@@ -17,6 +17,11 @@ if os.name == "nt" and shutil.which("git"):
 
 STUB = """#!/usr/bin/env bash
 set -eu
+if [[ $1 == --uninstall ]]; then
+    [[ ! -e ./mmpanel-linux-amd64 && ! -e ./mmpanel-linux-arm64 ]]
+    echo "uninstall stub $*"
+    exit "${STUB_EXIT:-0}"
+fi
 [[ $1 == --binary && $2 == ./mmpanel-linux-* && -f $2 && $3 == --sha256 ]]
 if [[ $OSTYPE == linux* ]]; then [[ -x $2 ]]; fi
 [[ $(sha256sum < "$2") == "$4 "* ]]
@@ -67,6 +72,33 @@ class PackageTest(unittest.TestCase):
         failed = self.invoke(file)
         self.assertNotEqual(failed.returncode, 0)
         self.assertNotIn(b"stub ", failed.stdout)
+
+    def test_uninstall_only_checks_and_invokes_installer(self):
+        for arch, args in (("amd64", ["--uninstall"]), ("arm64", ["--uninstall", "--dry-run"])):
+            output, _ = package(self.root, arch)
+            file = output.relative_to(self.root).as_posix()
+            # Even a corrupted embedded binary must not be extracted in uninstall mode.
+            bundle = output.read_bytes()
+            start = bundle.index(b"\n", bundle.index(b"<<'BINARY'")) + 1
+            output.write_bytes(bundle[:start] + b"!" + bundle[start + 1:])
+            result = self.invoke(file, *args, status=9)
+            self.assertEqual(result.returncode, 9, result.stderr)
+            self.assertIn(("uninstall stub " + " ".join(args) + "\n").encode(), result.stdout)
+            digest = hashlib.sha256(STUB.encode()).hexdigest().encode()
+            output.write_bytes(bundle.replace(digest, b"0" * 64))
+            failed = self.invoke(file, *args)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertNotIn(b"stub ", failed.stdout)
+
+    def test_uninstall_rejects_other_options(self):
+        output, _ = package(self.root, "amd64")
+        file = output.relative_to(self.root).as_posix()
+        for args in (["--dry-run"], ["--dry-run", "--uninstall"], ["--uninstall", "--purge"],
+                     ["--uninstall", "--port", "12889"], ["--uninstall", "--dry-run", "extra"]):
+            with self.subTest(args=args):
+                result = self.invoke(file, *args)
+                self.assertEqual(result.returncode, 2)
+                self.assertNotIn(b"stub ", result.stdout)
 
     def test_wrong_arch(self):
         shutil.copyfile(self.root / "bin/mmpanel-linux-arm64", self.root / "bin/mmpanel-linux-amd64")

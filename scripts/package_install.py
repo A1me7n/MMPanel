@@ -2,6 +2,7 @@
 
 将 bin/ 中生成的 .sh 文件上传到 Linux，核对本工具输出的 SHA256 后执行
 sudo bash ./MMPanel-install-linux-amd64.sh --port 12889（按 CPU 架构更换文件名）。
+使用 --uninstall --dry-run 预览主控卸载，使用 --uninstall 执行。
 """
 
 import argparse
@@ -16,13 +17,18 @@ MACHINES = {"amd64": 62, "arm64": 183}  # ELF e_machine
 
 WRAPPER = r"""#!/usr/bin/env bash
 set -euo pipefail
+usage() {
+    echo '用法 sudo bash ./MMPanel-install-linux-@ARCH@.sh [--port 12889 | --uninstall [--dry-run]]' >&2
+    exit 2
+}
 if [[ ! -f "${BASH_SOURCE[0]:-}" ]]; then
-    echo '不支持管道安装，请先保存为文件，再执行 sudo bash ./MMPanel-install-linux-@ARCH@.sh [--port 12889]' >&2
-    exit 2
+    echo '不支持管道运行，请先保存为文件。' >&2
+    usage
 fi
-if (( $# != 0 )) && [[ $# != 2 || $1 != --port || ! ${2:-} =~ ^[0-9]+$ ]]; then
-    echo '用法 sudo bash ./MMPanel-install-linux-@ARCH@.sh [--port 12889]' >&2
-    exit 2
+if [[ ${1:-} == --uninstall ]]; then
+    [[ $# == 1 || $# == 2 && $2 == --dry-run ]] || usage
+elif (( $# != 0 )) && [[ $# != 2 || $1 != --port || ! ${2:-} =~ ^[0-9]+$ ]]; then
+    usage
 fi
 umask 077
 work=$(mktemp -d -- "${TMPDIR:-/tmp}/mmpanel.XXXXXXXXXX")
@@ -37,10 +43,14 @@ trap 'exit 1' HUP INT TERM
     base64 -d <<'INSTALLER' | gzip -dc > install.sh
 @INSTALLER@
 INSTALLER
+    printf '%s\n' '@SCRIPT_HASH@  install.sh' | sha256sum -c -
+    if [[ ${1:-} == --uninstall ]]; then
+        exec bash ./install.sh "$@"
+    fi
     base64 -d <<'BINARY' | gzip -dc > mmpanel-linux-@ARCH@
 @BINARY@
 BINARY
-    printf '%s\n' '@SCRIPT_HASH@  install.sh' '@BINARY_HASH@  mmpanel-linux-@ARCH@' | sha256sum -c -
+    printf '%s\n' '@BINARY_HASH@  mmpanel-linux-@ARCH@' | sha256sum -c -
     chmod 700 ./mmpanel-linux-@ARCH@
     bash ./install.sh --binary ./mmpanel-linux-@ARCH@ --sha256 @BINARY_HASH@ "$@"
 )

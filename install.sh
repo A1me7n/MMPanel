@@ -12,11 +12,19 @@ ref=${MMPANEL_REF:-}
 script=${BASH_SOURCE[0]:-}
 binary= digest= port= work= stage= backup=
 update=0 active=0 stopped=0 restore=0
+operation=安装 uninstall=0 dry_run=0 reinstall=0 enabled=0
 
-fail() { echo "安装失败：$*" >&2; exit 1; }
+fail() { echo "${operation}失败：$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || fail "缺少 $1，请先安装"; }
 
 parse_args() {
+  if [[ ${1:-} == --uninstall ]]; then
+    operation=卸载
+    uninstall=1
+    if [[ $# == 2 && $2 == --dry-run ]]; then dry_run=1
+    elif [[ $# != 1 ]]; then fail '用法 sudo bash ./install.sh --uninstall [--dry-run]'; fi
+    return
+  fi
   while (($#)); do
     case $1 in
       --port) port=${2:?请指定端口}; shift 2 ;;
@@ -24,6 +32,7 @@ parse_args() {
       --sha256) digest=${2:?请指定 SHA256}; shift 2 ;;
       --help|-h)
         echo 'sudo bash ./install.sh [--port 12889] [--binary ./mmpanel-linux-amd64 --sha256 <SHA256>]'
+        echo 'sudo bash ./install.sh --uninstall [--dry-run]  卸载标准主控，保留数据和备份。加 --dry-run 只预览。'
         echo '默认从脚本所在的源码目录构建。可用 MMPANEL_REPO 指定源码路径或 Git 仓库，MMPANEL_REF 指定完整提交 SHA。'
         exit 0 ;;
       *) fail "未知参数 $1，使用 --help 查看用法" ;;
@@ -39,37 +48,119 @@ parse_args() {
 
 check_host() {
   [[ $EUID == 0 && $(uname -s) == Linux && -d /run/systemd/system ]] || fail '请在使用 systemd 的 Linux 主机上以 root 运行'
-  for tool in systemctl flock sha256sum od; do need "$tool"; done
+  for tool in systemctl flock; do need "$tool"; done
+  if ((!uninstall)); then need sha256sum; need od; fi
   [[ ! -L $app ]] || fail '安装目录不能是符号链接'
+  if ((uninstall)) && [[ ! -e $app ]]; then
+    [[ ! -e $bin && ! -L $bin && ! -e $unit && ! -L $unit ]] || fail '主控目录缺失，请核对现有程序与服务'
+    echo '未发现标准主控，无需卸载。'
+    exit 0
+  fi
   if [[ ! -e $app ]]; then install -d -m 755 "$app"; fi
   local mode
   mode=$(stat -c %a "$app")
   [[ -O $app && -d $app ]] && (( (8#$mode & 022) == 0 )) || fail '安装目录须归 root 所有且仅 root 可写'
   exec 9<"$app"
-  flock -n 9 || fail '另一个安装任务正在执行'
+  flock -n 9 || fail '另一个安装或卸载任务正在执行'
+}
+
+# Only trust a saved unit under the root-owned application directory. Never
+# restore service definitions from the writable database or update directory.
+check_standard_unit() {
+  local file=$1 mode
+  mode=$(stat -c %a "$file")
+  [[ -f $file && -O $file ]] && (( (8#$mode & 022) == 0 )) &&
+    grep -qx 'Description=MMPanel' "$file" && grep -qx 'User=mmpanel' "$file" &&
+    ! grep -Eq '^[[:space:]]*(Also|Alias)[[:space:]]*=' "$file" ||
+    fail '只支持标准非 root 主控服务，请手动核对已有服务'
 }
 
 check_existing() {
-  local file fragment line old
-  for file in "$bin" "$unit" "$data" "$app/backups"; do
+  local file fragment line old config=$unit
+  for file in "$bin" "$unit" "$data" "$app/backups" "$saved_dir" "$saved"; do
     [[ ! -L $file ]] || fail "发现符号链接，请人工核对 $file"
   done
+  if [[ -e $saved_dir ]]; then
+    [[ -d $saved_dir && -O $saved_dir && $(stat -c %a "$saved_dir") == 700 ]] || fail "请核对 $saved_dir 的所有者和权限"
+  fi
   fragment=$(systemctl show -p FragmentPath --value "$service") ||
     [[ $? == 4 && -z $fragment ]] || fail '无法查询 systemd'
   [[ -z $fragment || $fragment == "$unit" ]] || fail "检测到其他服务文件 $fragment"
-  if [[ -f $unit ]]; then
-    line=$(grep '^ExecStart=' "$unit") || fail "请先核对 $unit"
-    [[ -f $bin && -d $data && $line != *$'\n'* && $line == "ExecStart=$bin "* && " $line " == *" -data $data "* &&
+  if [[ -e $saved ]]; then
+    # The saved unit distinguishes a deliberate uninstall from orphaned data.
+    [[ ! -e $unit && ! -e $bin && -f $saved && -d $data ]] || fail "卸载记录与当前安装不一致，请核对 $saved"
+    check_standard_unit "$saved"
+    config=$saved
+    reinstall=1
+  fi
+  if [[ -f $config ]]; then
+    line=$(grep '^ExecStart=' "$config") || fail "请先核对 $config"
+    [[ ( -f $bin || $reinstall == 1 ) && -d $data && $line != *$'\n'* && $line == "ExecStart=$bin "* && " $line " == *" -data $data "* &&
        $line =~ [[:space:]]-port[[:space:]]([0-9]+)([[:space:]]|$) ]] || fail '已有服务并非标准主控安装，已停止覆盖'
     old=${BASH_REMATCH[1]}
     [[ -z $port || $port == "$old" ]] || fail "原服务使用端口 $old。升级将保留原配置，请省略 --port"
     port=$old
+    if ((reinstall)); then return; fi
     update=1
     if systemctl is-active --quiet "$service"; then active=1; fi
   else
     [[ ! -e $unit && ! -e $bin && ! -e $data ]] || fail '发现已有程序或数据，但缺少匹配的主控服务。请先核对旧安装'
     port=${port:-12889}
   fi
+}
+
+check_uninstall() {
+  local other cmd target
+  check_standard_unit "$unit"
+  cmd=$(systemctl show -p ExecStart --value "$service") || fail '无法核对主控启动命令'
+  [[ $cmd == *"path=$bin ;"* && " $cmd " == *" -data $data "* ]] || fail '实际启动参数与标准主控不符，请检查 systemd 覆盖配置'
+  for other in mmpanel-agent.service mmpanel-monitor.service; do
+    target=${bin%/*}/${other%.service}
+    cmd=$(systemctl show -p ExecStart --value "$other") ||
+      [[ $? == 4 && -z $cmd ]] || fail "无法确认 $other 是否共用主控程序"
+    if [[ " $cmd " == *"$bin "* || ( -L $target && $target -ef $bin ) ]]; then
+      fail "$other 仍使用 $bin，请先迁移到独立 Agent 程序"
+    fi
+  done
+}
+
+undo_uninstall() {
+  local rc=$?
+  trap - EXIT HUP INT TERM
+  set +e
+  if ((rc)) && [[ -f $bin ]]; then
+    echo '卸载未完成，正在恢复主控服务。' >&2
+    if [[ ! -e $unit ]]; then cp -p -- "$saved" "$unit" || exit 1; fi
+    systemctl daemon-reload
+    if ((enabled)); then systemctl enable "$service"; fi
+    if ((active)); then systemctl start "$service" || echo '主控未能重启，请检查服务日志' >&2; fi
+    rm -f -- "$saved"
+    rmdir "$saved_dir" 2>/dev/null
+  fi
+  exit "$rc"
+}
+
+uninstall_master() {
+  if ((!update)); then echo '未发现已安装的标准主控，无需卸载。'; return; fi
+  check_uninstall
+  echo "将停止并禁用 $service，移除 $unit 和 $bin。"
+  echo "保留 $data、$app/backups、系统账号和原服务配置，不卸载 Agent 或节点服务。"
+  echo '面板和订阅将停止访问，主控托管的 Tunnel 连接器会停止，Cloudflare 配置保持不变。'
+  if ((dry_run)); then echo '以上为预览，未执行任何更改。'; return; fi
+  if systemctl is-enabled --quiet "$service"; then enabled=1; fi
+  install -d -m 700 "$saved_dir"
+  trap undo_uninstall EXIT
+  trap 'exit 130' HUP INT TERM
+  cp -p -- "$unit" "$saved"
+  systemctl stop "$service"
+  if systemctl is-active --quiet "$service"; then fail '主控仍在运行'; fi
+  systemctl disable "$service"
+  rm -- "$unit"
+  systemctl daemon-reload
+  # Remove the binary last so earlier failures can restart the old service.
+  rm -- "$bin"
+  trap - EXIT HUP INT TERM
+  echo "主控已卸载。重新运行新版安装脚本即可恢复原配置和数据，原服务文件保存在 $saved。"
 }
 
 fetch() {
@@ -224,15 +315,24 @@ deploy() {
     systemctl stop "$service"
     cp -a -- "$data" "$backup/data"
     echo "备份已保存到 $backup"
+  elif ((reinstall)); then
+    cp -a -- "$data" "$backup/data"
+    cp -p -- "$saved" "$backup/mmpanel.service"
+    echo "重装前备份已保存到 $backup"
   fi
   restore=1
-  if ((!update)); then write_service; fi
+  if ((reinstall)); then cp -p -- "$saved" "$unit"
+  elif ((!update)); then write_service; fi
   publish "$work/mmpanel"
   systemctl daemon-reload
   if ((!update)); then systemctl enable "$service"; fi
   if ((active || !update)); then
     systemctl start "$service"
     verify_service
+  fi
+  if ((reinstall)); then
+    rm -- "$saved"
+    rmdir "$saved_dir" 2>/dev/null || true
   fi
   restore=0
 }
@@ -245,8 +345,8 @@ cleanup() {
     echo "安装未完成，正在回退。备份目录为 $backup" >&2
     if [[ ! -e $unit ]] || systemctl stop "$service" 2>/dev/null; then
       if [[ -d $data ]]; then mv -- "$data" "$backup/failed-data" || exit 1; fi
+      if ((update || reinstall)); then cp -a -- "$backup/data" "$data" || exit 1; fi
       if ((update)); then
-        cp -a -- "$backup/data" "$data" || exit 1
         publish "$backup/mmpanel" || exit 1
       else
         if [[ -f $unit ]]; then systemctl disable "$service" 2>/dev/null; fi
@@ -269,7 +369,10 @@ main() {
   parse_args "$@"
   check_host
   data=$app/data
+  saved_dir=$app/.uninstalled
+  saved=$saved_dir/mmpanel.service
   check_existing
+  if ((uninstall)); then uninstall_master; return; fi
   if [[ ! -d ${bin%/*} ]]; then install -d -m 755 "${bin%/*}"; fi
   work=$(mktemp -d "$app/.install.XXXXXXXX")
   trap cleanup EXIT
@@ -279,12 +382,14 @@ main() {
   echo '[2/2] 安装主控服务'
   deploy
   if ((update)); then echo '更新完成，原服务配置和启停状态已保留。'; fi
+  if ((reinstall)); then echo "主控已重装，已恢复原配置与数据。请使用原登录入口和账号，端口 $port。"; fi
+  echo '如需卸载主控并保留数据，请使用新版安装脚本执行 sudo bash ./install.sh --uninstall'
   local fingerprint='' pid
   if command -v journalctl >/dev/null && pid=$(systemctl show -p MainPID --value "$service") && [[ $pid =~ ^[1-9][0-9]*$ ]]; then
     fingerprint=$(journalctl -b -u "$service" "_PID=$pid" -n 40 --no-pager -o cat 2>/dev/null |
       sed -nE 's/^.*MMPanel setup HTTPS SHA256=([a-f0-9]{64})$/\1/p' | tail -n 1) || fingerprint=''
   fi
-  if ((!update)) || [[ -n $fingerprint ]]; then
+  if ((!update && !reinstall)) || [[ -n $fingerprint ]]; then
     echo "临时入口 https://你的主控IP:$port/#/domains （不自动修改防火墙）"
     echo '临时证书为自签名，请先核对浏览器显示的证书 SHA-256 指纹，再登录。'
     if [[ $fingerprint =~ ^[a-f0-9]{64}$ ]]; then echo "SHA-256: $fingerprint"; fi
