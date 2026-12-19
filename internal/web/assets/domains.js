@@ -1,5 +1,6 @@
 import { bindingTarget, renderBindings } from './bindings.js'
 import { esc, icon, formDialog } from './ui.js'
+import { tunnelPanel } from './tunnel.js'
 
 const post = body => ({ method:'POST', body })
 const shortDate = t => new Date(t * 1000).toLocaleDateString('zh-CN')
@@ -9,6 +10,7 @@ const cloud = `<span class="badge dm-cloud"><svg class="icon" viewBox="0 0 24 24
 const tokenGuide = `<ol class="dm-steps">
   <li>在 <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer">Cloudflare ${icon('arrow')}</a> 创建 API 令牌，选择「编辑区域 DNS」模板。</li>
   <li>设置区域读取（Zone Read）和 DNS 编辑（DNS Edit）权限，资源范围仅选择需要管理的域名。</li>
+  <li>使用 Tunnel 时，额外授予对应账户的 Cloudflare Tunnel 编辑权限（Edit）。此处请使用 API 令牌，连接令牌仅用于安装 cloudflared。</li>
   <li>将令牌粘贴到下方。主控会保存令牌，用于管理解析与自动续签。请妥善保管数据库及备份。</li>
 </ol>`
 
@@ -31,8 +33,8 @@ function tokenDialog(current, ctx) {
 }
 
 function disconnect(ctx) {
-  formDialog('解绑 Cloudflare', `<p>解绑后，主控将移除已保存的令牌。依赖此令牌的 DNS 操作和证书自动续签将无法执行。</p>
-    <p class="muted">已有 DNS 记录和证书会保留。若需撤销令牌，请在 Cloudflare 中处理。</p>
+  formDialog('解绑 Cloudflare', `<p>解绑后，主控将移除已保存的令牌。DNS 操作、Tunnel 管理和依赖此令牌的证书自动续签将无法执行。</p>
+    <p class="muted">已有 DNS 记录、Tunnel 路由和证书会保留。如需回退 Tunnel 绑定，请先在面板中解除绑定。</p>
     <label><input type="checkbox" required>我已了解对自动续签的影响</label>`,
   async () => {
     await ctx.api('/api/cf/token', {method:'DELETE', body:{confirm:true}})
@@ -409,7 +411,7 @@ function queryForm(section, zones, ctx, bindings) {
   }
 }
 
-async function cloudPanel(root, bindings, ctx) {
+async function cloudPanel(root, bindings, ctx, tunnel) {
   let pick, pending, loading, disconnected
   bindings.addEventListener('pick-dns', event => {
     root.scrollIntoView({block:'start'})
@@ -463,6 +465,7 @@ async function cloudPanel(root, bindings, ctx) {
       else if (current) pick(current,false)
       pending = null
     }
+    await tunnel(zones, () => openToken.click())
   }
   await load()
 }
@@ -470,8 +473,13 @@ async function cloudPanel(root, bindings, ctx) {
 export async function renderDomains(host,ctx) {
   host.innerHTML = `<div class="stack">
     <div data-bindings></div>
+    <section class="card stack dm-panel dm-tunnel" data-tunnel>
+      <div class="between"><h2>Cloudflare Tunnel</h2><span role="status" class="muted">正在读取区域…</span></div>
+    </section>
     <section class="card stack dm-panel" data-cloudflare></section>
   </div>`
   const bindings = host.querySelector('[data-bindings]')
-  await Promise.all([cloudPanel(host.querySelector('[data-cloudflare]'),bindings,ctx),renderBindings(bindings,ctx)])
+  renderBindings(bindings,ctx)
+  const tunnel = tunnelPanel(host.querySelector('[data-tunnel]'),bindings,ctx,fullName)
+  await cloudPanel(host.querySelector('[data-cloudflare]'),bindings,ctx,tunnel)
 }

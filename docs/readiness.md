@@ -1,4 +1,4 @@
-# MMPanel 0.16.0 自用评估
+# MMPanel 0.17.0 自用评估
 
 **结论**　单人管理几台 VPS 的主要流程已经可用。可以从接入、观察、选方案、复核部署，一直走到按设备分发和更新订阅。首次使用建议保留独立的 SSH 通道和离线备份，先用一台可回退的机器。已支持恢复演练、节点协议体检及跨机批量部署，仍需关注实际设备线路和独立服务部署失败后的处理。套餐、计费与授权不属于自用验收范围。
 
@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 外部节点与上游订阅 | [链接解析](../internal/sub/import_test.go)、[混合订阅及客户端识别](../internal/api/merged_test.go)。Mihomo v1.19.35 和 sing-box 1.14.10 已校验合成配置 | 外部节点支持 V2Ray、Clash / Mihomo 和 sing-box。跳过无法完整转换的节点。上游可达性、凭据和配额需单独确认 |
 | VPS 防火墙 | [主控预览与复核](../internal/api/vps_test.go)、[Agent 规则检查](../cmd/mmpanel/vps_test.go) | 写入默认停用，仅支持已启用 UFW 的指定 IPv4 节点，变更测试使用模拟 UFW |
-| 在线更新 | [版本与文件校验](../internal/update/update_test.go)、[启动与回退演练](../tests/update-lab.py) | 只升级主控。信任私有仓库正式版本，程序回退不自动覆盖数据库 |
+| 在线更新 | [版本与文件校验](../internal/update/update_test.go)、[启动与回退演练](../tests/update-lab.py) | 只升级主控。信任 GitHub 正式版本，程序回退不自动覆盖数据库 |
 | VPS 管理和监控 | [只监控握手](../internal/api/agent_ws_test.go)、[延迟采样](../internal/api/monitor_rtt_test.go)、[历史存储](../internal/store/monitor_test.go)及[告警阈值](../internal/api/alerts_test.go)有测试 | 指标采集面向 Linux，磁盘只看根分区。断网期间没有 Agent 历史回填。尚未做大规模或长时间压力测试 |
 | 节点向导 | [五种推荐与冲突检查](../tests/node-profiles.test.mjs)、[服务端参数和端口](../internal/api/node_profiles_test.go)。桌面和窄屏浏览器完成添加、保存、失败重试 | 面板只知道登记的节点。主机进程、云安全组、NAT、公共网络质量需要另验 |
 | 节点部署 | [版本和成功回执](../internal/api/deployment_test.go)、[核心配置回退](../cmd/mmpanel/apply_test.go)、[默认证书诊断](../internal/api/deployment_tls_test.go)。[隔离实验](../tests/node-lab.sh)通过 13 组实际连接，含全部推荐方案 | 回环环境使用临时进程管理器。WireGuard 只验证客户端配置。Snell、ShadowTLS 未做端到端验证 |
@@ -16,6 +16,7 @@
 | 主动体检 | [五种推荐方案](../tests/node-lab.sh)经实际内核请求隔离的 HTTPS 主控，[监听和规则识别](../cmd/mmpanel/diagnostics_test.go)有测试 | 云安全组不可直接读取，动态规则、旧版 Agent 与缺失内核会显示未确认。主控回测无法代表用户设备到 VPS 的路由 |
 | 备份恢复 | [重启演练](../tests/restore-lab.py)、[数据校验及回滚](../internal/store/restore_test.go)和[接口鉴权](../internal/api/backup_test.go)有测试 | 需主动重启，原库备份自行保管。业务数据恢复后需核对远端服务和证书 |
 | 订阅 | [按最近成功部署发布、预览与格式](../internal/api/subscriptions_test.go)、[过期及轮换](../internal/api/sub_links_test.go)、[失败限流和可信来源](../internal/api/sub_access_test.go)。浏览器验证了选择时间、单条复制、二维码 | 预览成功无法保证所有客户端版本都能导入。高级用户 UUID 链接沿用原逻辑。多个链接可指向相同节点凭据 |
+| Cloudflare Tunnel | [创建与绑定、回退、路由隔离](../internal/api/tunnel_test.go)、[连接器安装](../internal/api/tunnel_install_test.go) 和 [API 测试](../internal/api/tunnel_provider_test.go) | 使用模拟 Cloudflare 和服务管理器。需在真实账户核对边缘证书、端口规则和连接器可达性 |
 | 域名与证书 | [订阅专用域名](../internal/api/domains_test.go)、[证书引用](../internal/api/certs_test.go)、[续期、暂停与重试](../internal/api/renewal_test.go)、[Cloudflare API 模拟](../internal/api/cf_test.go)、[回源访问控制](../internal/api/listener_test.go) | 需要实际区域权限和正确的回源规则。尚未观察完整的公网证书到期、续签及多机更新周期 |
 | 流量和通知 | 有[计数](../cmd/mmpanel/traffic_test.go)及[持久化测试](../internal/store/traffic_test.go)。支持 Webhook、Telegram | 网卡流量、入站流量和用户流量口径各异。离线、计数重置和多用户分摊会影响统计。外部通知送达需用实际渠道核对 |
 | 登录和凭据 | 登录失败限制、可选 TOTP、[管理员改密注销所有会话](../internal/store/password_sessions_test.go)。订阅列表按需取链接 | 兼容管理 API 仍可读令牌。数据库与备份含可用密钥和 DNS 凭据，需严格控制文件和备份权限 |

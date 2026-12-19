@@ -28,7 +28,7 @@ func (a *API) hListSubs(w http.ResponseWriter, r *http.Request) {
 	}
 	// Older API clients expect the token. The UI lists metadata only and
 	// requests one current link at a time when the user chooses to copy it.
-	out := map[string]any{"ok": true, "data": list, "base_url": a.st.GetSetting(subBaseKey)}
+	out := map[string]any{"ok": true, "data": list, "base_url": a.publishedURL("sub")}
 	if r.URL.Query().Get("summary") == "1" {
 		legacy := []int64{}
 		for i := range list {
@@ -249,7 +249,7 @@ func cleanSubBase(raw string) (string, bool) {
 }
 
 func (a *API) hGetSubBaseURL(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, map[string]any{"ok": true, "base_url": a.st.GetSetting(subBaseKey)})
+	writeJSON(w, map[string]any{"ok": true, "base_url": a.publishedURL("sub")})
 }
 
 func (a *API) hSubBaseURL(w http.ResponseWriter, r *http.Request) {
@@ -269,6 +269,10 @@ func (a *API) hSubBaseURL(w http.ResponseWriter, r *http.Request) {
 	}
 	a.bindingsMu.Lock()
 	defer a.bindingsMu.Unlock()
+	if a.tunnel.Load().binding("sub") != nil {
+		writeErr(w, 409, "订阅域名由 Tunnel 管理，请先在 Tunnel 中解绑")
+		return
+	}
 	if req.Only == nil && a.subscriptionHost.Load() != nil {
 		writeErr(w, 409, "已启用订阅专用域名，请在域名管理中修改")
 		return
@@ -282,6 +286,10 @@ func (a *API) hSubBaseURL(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		host, err = normalizeCertDomain(u.Hostname(), false, false)
+		if b := a.tunnel.Load().binding("panel"); b != nil && host == b.Host {
+			writeErr(w, 409, "该域名已用于 Tunnel 面板")
+			return
+		}
 		panel, _ := url.Parse(a.st.GetSetting(panelBaseKey))
 		if err != nil || (&subscriptionHost{name: host}).matches(r) || panel != nil && strings.EqualFold(strings.TrimSuffix(panel.Hostname(), "."), host) {
 			writeErr(w, 400, "请选择与面板不同的订阅专用域名")
@@ -320,7 +328,7 @@ func (a *API) hSubShare(w http.ResponseWriter, r *http.Request) {
 	if s == nil {
 		return
 	}
-	base := a.st.GetSetting(subBaseKey)
+	base := a.publishedURL("sub")
 	if base == "" {
 		base = r.URL.Query().Get("origin")
 	}

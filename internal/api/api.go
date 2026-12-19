@@ -43,6 +43,7 @@ type API struct {
 	sources          sourceRuntime
 	diagnostics      diagnosticGate
 	subscriptionHost atomic.Pointer[subscriptionHost]
+	tunnel           atomic.Pointer[tunnelSettings]
 	subAccess        subFailureLimiter
 	listener         atomic.Pointer[listenerInfo]
 }
@@ -101,6 +102,16 @@ func (a *API) trafficLoop() {
 }
 
 func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(requestHostname(r), tunnelSuffix) {
+		r = a.tunnelRequest(w, r)
+		if r == nil {
+			return
+		}
+	}
+	if b := a.tunnel.Load().binding("sub"); b != nil && (&subscriptionHost{name: b.Host}).matches(r) && !validTunnelSubPath(r) {
+		http.NotFound(w, r)
+		return
+	}
 	if h := a.subscriptionHost.Load(); h != nil && h.matches(r) && !strings.HasPrefix(r.URL.Path, "/sub/") {
 		http.NotFound(w, r)
 		return
@@ -158,6 +169,7 @@ func (a *API) routes() {
 	m.HandleFunc("GET /api/update", a.auth(a.hUpdateStatus))
 	m.HandleFunc("POST /api/update/check", a.auth(a.hCheckUpdate))
 	m.HandleFunc("POST /api/update/apply", a.auth(a.hApplyUpdate))
+	a.registerTunnelRoutes(m)
 	a.registerImportRoutes(m)
 	a.registerSourceRoutes(m)
 	a.registerVPSRoutes(m)
@@ -315,7 +327,7 @@ func (a *API) hLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.st.AddSecurityEvent(ip, "login_ok", req.Username, "")
-	http.SetCookie(w, &http.Cookie{Name: "mmp_s", Value: tok, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode, MaxAge: 7 * 86400})
+	http.SetCookie(w, &http.Cookie{Name: "mmp_s", Value: tok, Path: "/", HttpOnly: true, Secure: r.TLS != nil || isTunnelRequest(r), SameSite: http.SameSiteLaxMode, MaxAge: 7 * 86400})
 	writeJSON(w, map[string]any{"ok": true, "username": req.Username})
 }
 
@@ -443,7 +455,7 @@ func (a *API) hInstallCmd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	base := a.masterURL(r)
-	if panel := a.st.GetSetting(panelBaseKey); panel != "" {
+	if panel := a.publishedURL("panel"); panel != "" {
 		base, err = panelOrigin(panel)
 		if err != nil {
 			writeErr(w, 400, "请检查已保存的面板域名")

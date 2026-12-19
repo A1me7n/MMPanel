@@ -97,7 +97,7 @@ func (a *API) validateServiceCert(name, origin string) error {
 }
 
 func (a *API) hDomainSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, map[string]any{"ok": true, "listener": a.listener.Load(), "panel_url": a.st.GetSetting(panelBaseKey), "base_url": a.st.GetSetting(subBaseKey), "subscription_only": a.subscriptionHost.Load() != nil, "subscription_tls_cert": a.st.GetSetting(subCertKey)})
+	writeJSON(w, map[string]any{"ok": true, "listener": a.listener.Load(), "panel_url": a.publishedURL("panel"), "base_url": a.publishedURL("sub"), "subscription_only": a.subscriptionHost.Load() != nil || a.tunnel.Load().binding("sub") != nil, "subscription_tls_cert": a.st.GetSetting(subCertKey)})
 }
 
 func (a *API) hPanelDomain(w http.ResponseWriter, r *http.Request) {
@@ -116,6 +116,14 @@ func (a *API) hPanelDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	a.bindingsMu.Lock()
 	defer a.bindingsMu.Unlock()
+	if a.tunnel.Load().binding("panel") != nil {
+		writeErr(w, 409, "面板域名由 Tunnel 管理，请先在 Tunnel 中解绑")
+		return
+	}
+	if b := a.tunnel.Load().binding("sub"); b != nil && tunnelHostname(origin) == b.Host {
+		writeErr(w, 409, "该域名已用于 Tunnel 订阅")
+		return
+	}
 	updates := map[string]string{panelBaseKey: origin}
 	name := a.st.GetSetting("tls_cert_name")
 	if body.TLS != nil {

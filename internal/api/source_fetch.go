@@ -38,6 +38,11 @@ type sourceBlockedHosts struct{}
 // subscription origins, even when reached via a CDN. Never send panel cookies.
 func (a *API) sourceContext(ctx context.Context, extra ...string) context.Context {
 	hosts := map[string]bool{}
+	for _, kind := range []string{"panel", "sub"} {
+		if b := a.tunnel.Load().binding(kind); b != nil {
+			hosts[b.Host] = true
+		}
+	}
 	for _, key := range []string{panelBaseKey, subBaseKey, subHostKey} {
 		extra = append(extra, a.st.GetSetting(key))
 	}

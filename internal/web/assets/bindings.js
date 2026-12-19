@@ -82,6 +82,8 @@ export function renderBindings(host,ctx) {
     ['node','节点域名','inbounds','hk.example.com'],
   ]
   let active='panel', serverID=ctx.servers[0]?.id
+  let tunnelBindings=[]
+  const viaTunnel=role=>role!=='node' && tunnelBindings.find(b=>b.kind===(role==='panel'?'panel':'sub'))
   const server=()=>ctx.servers.find(s=>s.id===serverID)
   const address=()=>active==='node' ? server()?.node_domain || '' : active==='panel' ? ctx.panelURL || '' : ctx.baseURL || ''
   host.className='card stack binding'
@@ -97,8 +99,9 @@ export function renderBindings(host,ctx) {
       b.setAttribute('aria-pressed',key===active)
       const value=key==='node'? '已设置 '+ctx.servers.filter(s=>s.node_domain).length+' / '+ctx.servers.length+' 台' :
         (key==='panel' ? ctx.panelURL : ctx.baseURL) || '跟随当前访问地址'
-      b.querySelector('small').textContent=value
-      b.title=value
+      const attached=viaTunnel(key)
+      b.querySelector('small').textContent=attached?'Tunnel · '+attached.host:value
+      b.title=attached?'https://'+attached.host:value
     }
   }
   const certOptions=(sub=false)=>`<option value="">${sub?'使用反向代理或面板默认证书':ctx.listener?.https_address?'不使用独立 HTTPS 证书':'由反向代理提供 HTTPS / 主控使用 HTTP'}</option>`+
@@ -112,6 +115,15 @@ export function renderBindings(host,ctx) {
       return
     }
     const [key,label,,placeholder]=roles.find(x=>x[0]===active)
+    const attached=viaTunnel(key)
+    if(attached){
+      editor.innerHTML=`<div class="between dm-selected">
+        <div><div class="row"><span class="tag on">Tunnel</span><strong class="dm-name">https://${esc(attached.host)}</strong></div>
+        <p class="muted">${panel?'新生成的 Agent 安装命令将使用此地址，已安装的 Agent 保留原地址。':'仅开放 /sub/ 路径，更新链接请前往「我的订阅」。'}如需手动修改地址，请先解除 Tunnel 绑定。</p></div>
+        <button data-open-tunnel>管理 Tunnel ${icon('next')}</button>
+      </div>`
+      return
+    }
     const note=panel?'面板地址用于新生成的 Agent 安装命令。保存地址不会修改 DNS 或已有 Agent。':
       node?'同台 VPS 的节点共用此域名，原始地址保持不变。仅发布已部署节点的订阅将在复核部署后更新。TLS 节点请同时核对证书和 SNI。':
       ctx.listener?.https_cloudflare?'使用独立回源入口时，订阅与面板域名不同需勾选专用模式。请核对证书覆盖范围和源站规则，并在客户端更新地址。':
@@ -132,6 +144,7 @@ export function renderBindings(host,ctx) {
       <div class="between"><div class="row">
         <button type="submit" class="pri">保存${label}</button>
         <button type="button" data-dns>查询 DNS</button>
+        ${node?'':'<button type="button" data-open-tunnel>通过 Tunnel 接入</button>'}
         <button type="button" data-clear>恢复默认</button>
       </div>${node?`<a href="#/inbounds/${serverID}">核对节点 ${icon('next')}</a>`:panel?'':'<a href="#/subs">我的订阅 '+icon('next')+'</a>'}</div>
       <p class="error" role="alert" hidden></p>
@@ -214,7 +227,21 @@ export function renderBindings(host,ctx) {
     }
   }
   for(const b of tabs)b.onclick=()=>{active=b.dataset.role;paint()}
+  host.addEventListener('click',e=>{
+    if(!e.target.closest('[data-open-tunnel]'))return
+    const kind=active==='panel'?'panel':'sub'
+    const field=host.querySelector('input[name=address]')
+    const domain=field && field.value.trim()!==address()?bindingTarget(host)?.domain:''
+    host.dispatchEvent(new CustomEvent('pick-tunnel',{detail:{kind,domain}}))
+  })
+  host.addEventListener('tunnel-bindings',({detail})=>{
+    const prior=viaTunnel(active)
+    tunnelBindings=detail
+    if(prior||viaTunnel(active))paint()
+    else tabsState()
+  })
   host.addEventListener('pick-domain',({detail})=>{
+    if(viaTunnel(active))return toast('该地址已通过 Tunnel 绑定，请前往 Tunnel 管理')
     const field=host.querySelector('input[name=address]')
     if(!field)return toast('请先添加服务器')
     let suffix=''

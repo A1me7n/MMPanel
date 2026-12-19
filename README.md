@@ -1,4 +1,6 @@
-# MMPanel · 0.16.0
+# MMPanel · 0.17.0
+
+**0.17.0 新增** [Cloudflare Tunnel 向导](docs/tunnel.md)。新建专用隧道，在主控机安装连接器，预览并绑定独立的面板和订阅域名。可分别解绑，保留原回源设置。
 
 **0.16.0 新增** [自建和外部节点合并订阅](docs/imports.md)，同一链接可按客户端自动返回 Clash / Mihomo、sing-box 或 V2Ray 配置。新增各格式可导出数量、跳过原因和 [TLS 校验失败排查](docs/operations.md)。
 
@@ -16,13 +18,13 @@ MMPanel 是自托管的个人 VPS、节点和订阅管理面板。主控集中�
 
 ## 一键安装
 
-在支持 systemd 的 Linux 上使用已获私有仓库访问权的 GitHub SSH 身份，进入没有同名目录的路径后执行。
+在支持 systemd 的 Linux 上，进入没有同名目录的路径后执行。
 
 ```bash
-git clone --depth 1 git@github.com:A1me7n/MMPanel.git && cd MMPanel && sudo bash ./install.sh
+git clone --depth 1 https://github.com/A1me7n/MMPanel.git && cd MMPanel && sudo bash ./install.sh
 ```
 
-新安装默认仅监听主机本地 `127.0.0.1:12889`。在 VPS 上执行 `sudo journalctl -u mmpanel -n 30 --no-pager` 查看首次登录信息。没有 GitHub 凭据的 VPS 可以使用自包含的离线包。详见[安装、升级与回退](docs/install.md)和[项目现状与验证范围](docs/readiness.md)。
+新安装默认仅监听主机本地 `127.0.0.1:12889`。在 VPS 上执行 `sudo journalctl -u mmpanel -n 30 --no-pager` 查看首次登录信息。无法直连 GitHub 的 VPS 可以使用自包含的离线包。详见[安装、升级与回退](docs/install.md)和[项目现状与验证范围](docs/readiness.md)。
 
 ## 启动主控
 
@@ -66,7 +68,7 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 
 1. 点击「添加并获取安装命令」，或在已有服务器旁点击「安装」。选择一种模式，检查主控地址和脚本后，在对应节点上执行生成的命令。
 2. 自动安装要求节点为 Linux，具备 Bash、curl、sudo 和 systemd。脚本从 `/bin/mmpanel` 获取主控正在使用的程序，主控与节点需要相同的操作系统和 CPU 架构。跨架构部署时请从相同版本源码为节点单独构建。
-3. 回到面板确认服务器在线、接入模式正确，本版 Agent 版本为 `0.16.0`。Agent 首次采样建立计数基线，通常约 5 秒后显示首批指标。
+3. 回到面板确认服务器在线、接入模式正确，本版 Agent 版本为 `0.17.0`。Agent 首次采样建立计数基线，通常约 5 秒后显示首批指标。
 
 **安装命令包含专属令牌。** 每台 VPS 单独登记，同一令牌只运行一个 Agent。轮换令牌会断开原连接，需更新节点凭据并重启服务。切换模式时先停用原 Agent 服务，避免两个进程反复抢占连接。
 
@@ -129,7 +131,7 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 3. **逐台升级 Agent** 时先选一台旧节点，保留原服务器记录和令牌。默认安装的机器可从「服务器管理 → 安装」重新获取原模式的命令并在节点上执行。已有完整 Agent 的机器请选择「完整管理」，无需再安装仅监控服务。确认新版本已连接并能显示指标后再升级其余节点。
 4. **回滚**时停止对应服务，换回备份的二进制和服务配置。若需回退数据库，将升级前快照另存为干净数据目录下的 `mmpanel.db`，用旧版本指向该目录启动。核对数据和节点后再恢复访问，保留升级后的目录以便排查。
 
-如需保留自定义服务单元，可只替换程序。以下示例使用 0.16.0 完整 Agent 的默认路径。先将与节点架构匹配、已核对来源和版本的新程序放在节点当前目录的 `./mmpanel`。旧版可能仍与主控共用同一个文件，请先用 `systemctl cat mmpanel-agent` 检查 `ExecStart`，避免误替换主控。
+如需保留自定义服务单元，可只替换程序。以下示例使用 0.17.0 完整 Agent 的默认路径。先将与节点架构匹配、已核对来源和版本的新程序放在节点当前目录的 `./mmpanel`。旧版可能仍与主控共用同一个文件，请先用 `systemctl cat mmpanel-agent` 检查 `ExecStart`，避免误替换主控。
 
 ```bash
 sudo install -m 0755 ./mmpanel /usr/local/bin/mmpanel-agent.new &&
@@ -167,6 +169,9 @@ sudo journalctl -u mmpanel-agent -n 30 --no-pager
 | PUT | `/api/subscriptions/base-url` | 设置 `base_url`、`subscription_only` 和可选的 `subscription_tls_cert` |
 | POST / DELETE | `/api/cf/token` | 验证并保存或解绑 Cloudflare 令牌 |
 | GET | `/api/cf/zones` | 查询授权区域 |
+| GET | `/api/cf/tunnel` | 查看专用 Tunnel、连接状态、无令牌的安装命令和域名 |
+| POST | `/api/cf/tunnel/create`、`/api/cf/tunnel/token` | 确认新建专用 Tunnel、按需读取连接令牌 |
+| POST | `/api/cf/tunnel/preview`、`/api/cf/tunnel/apply` | 预览及确认面板或订阅的 Tunnel 路由和 DNS 变更 |
 | POST | `/api/cf/dns/preview`、`/api/cf/dns/apply` | 预览、确认创建或修改 A / AAAA 记录 |
 | POST | `/api/certs/cf` | 使用已连接的 Cloudflare 令牌签发 DNS-01 证书 |
 | POST | `/api/subscriptions/{id}/rotate` | 轮换订阅令牌，原链接立即失效 |
@@ -183,7 +188,7 @@ sudo journalctl -u mmpanel-agent -n 30 --no-pager
 | GET | `/api/servers/{id}/vps` | 读取节点服务和 IPv4 UFW 规则 |
 | POST | `/api/servers/{id}/vps/preview`、`/api/servers/{id}/vps/apply` | 预览并确认节点 UFW 操作 |
 | GET | `/api/update` | 主控版本、平台与更新状态 |
-| POST | `/api/update/check`、`/api/update/apply` | 检查私有仓库正式版，确认校验、备份和安装 |
+| POST | `/api/update/check`、`/api/update/apply` | 检查 GitHub 正式版，确认校验、备份和安装 |
 | PUT | `/api/certs/{id}/renewal` | 暂停或恢复 ACME 自动续期 |
 | POST | `/api/certs/{id}/renew` | 确认后提交单张证书的续期任务 |
 | GET | `/api/backup/download` | 下载已校验的快照，剔除会话及恢复计划 |

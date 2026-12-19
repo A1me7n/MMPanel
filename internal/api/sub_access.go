@@ -28,8 +28,8 @@ var (
 
 type verifiedCFClient struct{}
 
-// Only serveOrigin may call this, after checking the Cloudflare peer, TLS,
-// SNI and Host. A header alone cannot establish trust on other listeners.
+// Called after validating the dedicated Cloudflare TLS origin or a bound
+// loopback tunnel route. A header alone never establishes trust.
 func withVerifiedCFClient(r *http.Request) *http.Request {
 	const header = "CF-Connecting-IP"
 	ip, err := netip.ParseAddr(r.Header.Get(header))

@@ -30,6 +30,7 @@ var cfClient = &http.Client{
 // writes (including token replacement), but never lock out reads.
 var cfWriteMu sync.Mutex
 var cfID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+var cfPermissionDenied = errors.New("Cloudflare 拒绝了请求，请检查令牌有效期、允许的 IP、区域读取和 DNS 权限")
 var cfBadResponse = errors.New("Cloudflare 返回的数据不完整，请稍后重试")
 
 type cfZone struct {
@@ -90,7 +91,7 @@ func cfCall(ctx context.Context, token, method, path string, body, result any) (
 			code = envelope.Errors[0].Code
 		}
 		if resp.StatusCode == 401 || resp.StatusCode == 403 || code == 10000 || code == 9109 || code == 6003 {
-			return cfPage{}, errors.New("Cloudflare 拒绝了请求，请检查令牌有效期、允许的 IP、区域读取和 DNS 权限")
+			return cfPage{}, cfPermissionDenied
 		}
 		if code != 0 {
 			return cfPage{}, fmt.Errorf("Cloudflare 请求失败（HTTP %d，错误码 %d）", resp.StatusCode, code)

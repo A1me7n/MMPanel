@@ -330,7 +330,7 @@ func resolveEndpoint(ctx context.Context, addr, server string) endpointInfo {
 // Use a fixed public resource without cookies, tokens or redirects. An admin
 // can set a dedicated test origin in the controller service environment.
 func (a *API) probeTarget() string {
-	base := a.st.GetSetting(panelBaseKey)
+	base := a.publishedURL("panel")
 	if override := os.Getenv("MMPANEL_PROBE_ORIGIN"); override != "" {
 		base = override
 	}

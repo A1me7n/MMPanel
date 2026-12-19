@@ -16,6 +16,10 @@
 
 测试面板默认只监听 `127.0.0.1:12889`。把域名指向 VPS 公网 IP 或开启 Cloudflare 代理，都无法直接访问这个回环地址。可在同机用 HTTPS 反向代理转发到该地址，或配置 [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/)。先检查 443 端口是否已有服务，保留原有访问方式。
 
+## 使用专用 Tunnel
+
+在「域名管理 → Cloudflare Tunnel」创建隧道并安装主控机连接器。连接正常后预览和确认面板、订阅域名，向导会一并处理路由与代理 CNAME。新域名无需预建 A 记录或开放公网管理端口。已有独立回源可以先保留，详细步骤和回退方法见 [Tunnel 接入](tunnel.md)。
+
 ## 连接 Cloudflare 并设置解析
 
 1. 在 Cloudflare [创建 API 令牌](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/)，仅勾选目标区域的 [Zone Read 和 DNS Edit](https://go-acme.github.io/lego/dns/cloudflare/)。通过 HTTPS 或本机 SSH 隧道进入面板，点「连接 Cloudflare → 验证并保存」。验证仅确认能列出区域，写入时才会检查编辑权限。
