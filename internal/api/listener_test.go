@@ -25,7 +25,7 @@ func TestRestartWebOnSameSocket(t *testing.T) {
 	}
 	addr := ln.Addr().String()
 	done := make(chan error, 1)
-	go func() { done <- c.app.serveMain(ln, listenerInfo{Address: addr, Loopback: true}, "") }()
+	go func() { done <- c.app.serveMain(t.Context(), ln, listenerInfo{Address: addr, Loopback: true}, "") }()
 	defer func() {
 		ln.Close()
 		select {

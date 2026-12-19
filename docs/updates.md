@@ -13,14 +13,14 @@
 
 ## 从旧版首次免令牌升级
 
-0.15.0 至 0.17.0 的网页仍会要求令牌。使用标准安装脚本部署的主控，可先下载数据库备份、确认没有待恢复计划并保留 SSH，然后在主控机的新目录执行一次以下命令。安装脚本保留原端口和数据目录，运行中的主控会重启。
+0.15.0 至 0.17.0 的网页仍会要求令牌。0.17.1 已能匿名更新，若只能通过公网 HTTP 访问，网页会限制安装。使用标准安装脚本部署的主控，可先下载数据库备份、确认没有待恢复计划并保留 SSH，然后在主控机的新目录执行一次以下命令。安装脚本保留原端口和数据目录，运行中的主控会重启。
 
 ```bash
-git clone --depth 1 --branch v0.17.1 https://github.com/A1me7n/MMPanel.git MMPanel-0.17.1 &&
-  cd MMPanel-0.17.1 && sudo bash ./install.sh
+git clone --depth 1 --branch v0.18.0 https://github.com/A1me7n/MMPanel.git MMPanel-0.18.0 &&
+  cd MMPanel-0.18.0 && sudo bash ./install.sh
 ```
 
-登录后核对版本为 0.17.1。也可以使用发布页的 [Linux 程序和对应摘要](https://github.com/A1me7n/MMPanel/releases/tag/v0.17.1)，按[二进制升级步骤](install.md#已有-linux-二进制)安装。容器和自定义部署请按原方式更新。
+登录后核对版本为 0.18.0。原先使用 `0.0.0.0:12889` 的 HTTP 主控，可在核对证书指纹后用同一端口的临时 HTTPS 进入 [Tunnel 向导](tunnel.md)。也可以使用发布页的 [Linux 程序和对应摘要](https://github.com/A1me7n/MMPanel/releases/tag/v0.18.0)，按[二进制升级步骤](install.md#已有-linux-二进制)安装。容器和自定义部署请按原方式更新。
 
 ## 启用安装
 

@@ -60,6 +60,7 @@ systemctl() {
   esac
 }
 ss() { echo 'LISTEN 0 4096 127.0.0.1:12889 users:(("mmpanel",pid=999,fd=3))'; }
+journalctl() { printf 'MMPanel setup HTTPS SHA256=%064d\n' 123; }
 sleep() { :; }
 curl() { fail 'unexpected network request'; }
 go() {
@@ -98,8 +99,11 @@ reject --binary "$lab/elf" --sha256 "$digest"
 [[ ! -e $lab/mmpanel.service && ! -e $lab/bin/mmpanel && ! -e $lab/app/data ]]
 echo 'PASS failed initial start clears new unit and preserves failed data'
 
-run --binary "$lab/elf" --sha256 "$digest" --port 12889
-grep -q -- '-bind 127.0.0.1 -port 12889' "$lab/mmpanel.service"
+run --binary "$lab/elf" --sha256 "$digest" --port 12889 >"$lab/installed"
+grep -q 'https://.*:12889/#/domains' "$lab/installed"
+grep -Eq '^SHA-256: 0{61}123$' "$lab/installed"
+grep -q -- '-bind 0.0.0.0 -port 12889' "$lab/mmpanel.service"
+grep -qx 'Environment=MMPANEL_SETUP_HTTPS=1' "$lab/mmpanel.service"
 grep -q '^User=mmpanel' "$lab/mmpanel.service"
 [[ -f $lab/active ]]
 cmp "$lab/elf" "$lab/bin/mmpanel"

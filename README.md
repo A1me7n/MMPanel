@@ -1,4 +1,6 @@
-# MMPanel · 0.17.1
+# MMPanel · 0.18.0
+
+**0.18.0 新增**　[一键接入 Cloudflare Tunnel](docs/tunnel.md)。用临时 HTTPS 登录，填一次 Cloudflare API 令牌，主控自动创建隧道并安装连接器。绑定面板域名并从新域名登录后，点「完成配置并关闭 IP 入口」，主控自动切换到本机监听。
 
 **0.17.1 修复**　[在线更新](docs/updates.md)可直接检查和下载公开正式版，无需 GitHub 令牌。保存面板 HTTP / HTTPS 切换设置后，可在[证书管理、系统设置或域名管理](docs/domains.md#面板-https)重启面板 Web 服务。
 
@@ -26,7 +28,7 @@ MMPanel 是自托管的个人 VPS、节点和订阅管理面板。主控集中�
 git clone --depth 1 https://github.com/A1me7n/MMPanel.git && cd MMPanel && sudo bash ./install.sh
 ```
 
-新安装默认仅监听主机本地 `127.0.0.1:12889`。在 VPS 上执行 `sudo journalctl -u mmpanel -n 30 --no-pager` 查看首次登录信息。无法直连 GitHub 的 VPS 可以使用自包含的离线包。详见[安装、升级与回退](docs/install.md)和[项目现状与验证范围](docs/readiness.md)。
+新装的 systemd 主控默认监听 `0.0.0.0:12889`，请先用安全组或防火墙限制为自己的管理 IP。脚本不会自动放行端口。首次打开 `https://主控IP:12889/#/domains`，核对临时自签证书的 SHA-256 指纹后登录。执行 `sudo journalctl -u mmpanel -n 40 --no-pager` 可查看首次登录信息和指纹。已有部署升级时保留原启动参数。详见[安装、升级与回退](docs/install.md)和[项目现状与验证范围](docs/readiness.md)。
 
 ## 启动主控
 
@@ -70,7 +72,7 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 
 1. 点击「添加并获取安装命令」，或在已有服务器旁点击「安装」。选择一种模式，检查主控地址和脚本后，在对应节点上执行生成的命令。
 2. 自动安装要求节点为 Linux，具备 Bash、curl、sudo 和 systemd。脚本从 `/bin/mmpanel` 获取主控正在使用的程序，主控与节点需要相同的操作系统和 CPU 架构。跨架构部署时请从相同版本源码为节点单独构建。
-3. 回到面板确认服务器在线、接入模式正确，本版 Agent 版本为 `0.17.1`。Agent 首次采样建立计数基线，通常约 5 秒后显示首批指标。
+3. 回到面板确认服务器在线、接入模式正确，本版 Agent 版本为 `0.18.0`。Agent 首次采样建立计数基线，通常约 5 秒后显示首批指标。
 
 **安装命令包含专属令牌。** 每台 VPS 单独登记，同一令牌只运行一个 Agent。轮换令牌会断开原连接，需更新节点凭据并重启服务。切换模式时先停用原 Agent 服务，避免两个进程反复抢占连接。
 
@@ -133,7 +135,7 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 3. **逐台升级 Agent** 时先选一台旧节点，保留原服务器记录和令牌。默认安装的机器可从「服务器管理 → 安装」重新获取原模式的命令并在节点上执行。已有完整 Agent 的机器请选择「完整管理」，无需再安装仅监控服务。确认新版本已连接并能显示指标后再升级其余节点。
 4. **回滚**时停止对应服务，换回备份的二进制和服务配置。若需回退数据库，将升级前快照另存为干净数据目录下的 `mmpanel.db`，用旧版本指向该目录启动。核对数据和节点后再恢复访问，保留升级后的目录以便排查。
 
-如需保留自定义服务单元，可只替换程序。以下示例使用 0.17.1 完整 Agent 的默认路径。先将与节点架构匹配、已核对来源和版本的新程序放在节点当前目录的 `./mmpanel`。旧版可能仍与主控共用同一个文件，请先用 `systemctl cat mmpanel-agent` 检查 `ExecStart`，避免误替换主控。
+如需保留自定义服务单元，可只替换程序。以下示例使用 0.18.0 完整 Agent 的默认路径。先将与节点架构匹配、已核对来源和版本的新程序放在节点当前目录的 `./mmpanel`。旧版可能仍与主控共用同一个文件，请先用 `systemctl cat mmpanel-agent` 检查 `ExecStart`，避免误替换主控。
 
 ```bash
 sudo install -m 0755 ./mmpanel /usr/local/bin/mmpanel-agent.new &&
@@ -173,6 +175,7 @@ sudo journalctl -u mmpanel-agent -n 30 --no-pager
 | GET | `/api/cf/zones` | 查询授权区域 |
 | GET | `/api/cf/tunnel` | 查看专用 Tunnel、连接状态、无令牌的安装命令和域名 |
 | POST | `/api/cf/tunnel/create`、`/api/cf/tunnel/token` | 确认新建专用 Tunnel、按需读取连接令牌 |
+| POST | `/api/cf/tunnel/install`、`/api/cf/tunnel/finish` | 主控安装或修复连接器、经已绑定的面板域名确认转为回环监听 |
 | POST | `/api/cf/tunnel/preview`、`/api/cf/tunnel/apply` | 预览及确认面板或订阅的 Tunnel 路由和 DNS 变更 |
 | POST | `/api/cf/dns/preview`、`/api/cf/dns/apply` | 预览、确认创建或修改 A / AAAA 记录 |
 | POST | `/api/certs/cf` | 使用已连接的 Cloudflare 令牌签发 DNS-01 证书 |

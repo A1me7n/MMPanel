@@ -1,4 +1,4 @@
-# MMPanel 0.17.1 自用评估
+# MMPanel 0.18.0 自用评估
 
 **结论**　单人管理几台 VPS 的主要流程已经可用。可以从接入、观察、选方案、复核部署，一直走到按设备分发和更新订阅。首次使用建议保留独立的 SSH 通道和离线备份，先用一台可回退的机器。已支持恢复演练、节点协议体检及跨机批量部署，仍需关注实际设备线路和独立服务部署失败后的处理。套餐、计费与授权不属于自用验收范围。
 
@@ -18,6 +18,7 @@
 | 备份恢复 | [重启演练](../tests/restore-lab.py)、[数据校验及回滚](../internal/store/restore_test.go)和[接口鉴权](../internal/api/backup_test.go)有测试 | 需主动重启，原库备份自行保管。业务数据恢复后需核对远端服务和证书 |
 | 订阅 | [按最近成功部署发布、预览与格式](../internal/api/subscriptions_test.go)、[过期及轮换](../internal/api/sub_links_test.go)、[失败限流和可信来源](../internal/api/sub_access_test.go)。浏览器验证了选择时间、单条复制、二维码 | 预览成功无法保证所有客户端版本都能导入。高级用户 UUID 链接沿用原逻辑。多个链接可指向相同节点凭据 |
 | Cloudflare Tunnel | [创建与绑定、回退、路由隔离](../internal/api/tunnel_test.go)、[连接器安装](../internal/api/tunnel_install_test.go) 和 [API 测试](../internal/api/tunnel_provider_test.go) | 使用模拟 Cloudflare 和服务管理器。需在真实账户核对边缘证书、端口规则和连接器可达性 |
+| 首次接入 | [临时 HTTPS](../internal/api/setup_https_test.go)、[连接器下载与托管](../internal/api/managed_connector_test.go)、[验证新域名并切换监听](../internal/api/tunnel_setup_test.go) | 通过本机真实端口、模拟 Cloudflare 及测试子进程验证。未在公网实际绑定或运行 Linux 连接器 |
 | 域名与证书 | [订阅专用域名](../internal/api/domains_test.go)、[证书引用](../internal/api/certs_test.go)、[续期、暂停与重试](../internal/api/renewal_test.go)、[Cloudflare API 模拟](../internal/api/cf_test.go)、[回源访问控制](../internal/api/listener_test.go) | 需要实际区域权限和正确的回源规则。尚未观察完整的公网证书到期、续签及多机更新周期 |
 | 流量和通知 | 有[计数](../cmd/mmpanel/traffic_test.go)及[持久化测试](../internal/store/traffic_test.go)。支持 Webhook、Telegram | 网卡流量、入站流量和用户流量口径各异。离线、计数重置和多用户分摊会影响统计。外部通知送达需用实际渠道核对 |
 | 登录和凭据 | 登录失败限制、可选 TOTP、[管理员改密注销所有会话](../internal/store/password_sessions_test.go)。订阅列表按需取链接 | 兼容管理 API 仍可读令牌。数据库与备份含可用密钥和 DNS 凭据，需严格控制文件和备份权限 |

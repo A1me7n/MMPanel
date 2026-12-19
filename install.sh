@@ -176,8 +176,9 @@ Wants=network-online.target
 [Service]
 User=mmpanel
 Group=mmpanel
-ExecStart=$bin -bind 127.0.0.1 -port $port -data $data -admin admin
+ExecStart=$bin -bind 0.0.0.0 -port $port -data $data -admin admin
 UMask=0077
+Environment=MMPANEL_SETUP_HTTPS=1
 Environment=MMPANEL_ONLINE_UPDATE=1
 ProtectSystem=strict
 ReadWritePaths=$data
@@ -277,12 +278,19 @@ main() {
   prepare
   echo '[2/2] 安装主控服务'
   deploy
-  if ((update)); then
-    echo '更新完成，原服务配置和启停状态已保留。'
-  else
-    echo "安装完成，本机入口为 http://127.0.0.1:$port/"
-    echo "远程访问请在电脑执行 ssh -N -L 127.0.0.1:$port:127.0.0.1:$port 用户@服务器"
-    echo '首次登录信息请在服务器执行 sudo journalctl -u mmpanel -n 30 --no-pager'
+  if ((update)); then echo '更新完成，原服务配置和启停状态已保留。'; fi
+  local fingerprint='' pid
+  if command -v journalctl >/dev/null && pid=$(systemctl show -p MainPID --value "$service") && [[ $pid =~ ^[1-9][0-9]*$ ]]; then
+    fingerprint=$(journalctl -b -u "$service" "_PID=$pid" -n 40 --no-pager -o cat 2>/dev/null |
+      sed -nE 's/^.*MMPanel setup HTTPS SHA256=([a-f0-9]{64})$/\1/p' | tail -n 1) || fingerprint=''
+  fi
+  if ((!update)) || [[ -n $fingerprint ]]; then
+    echo "临时入口 https://你的主控IP:$port/#/domains （不自动修改防火墙）"
+    echo '临时证书为自签名，请先核对浏览器显示的证书 SHA-256 指纹，再登录。'
+    if [[ $fingerprint =~ ^[a-f0-9]{64}$ ]]; then echo "SHA-256: $fingerprint"; fi
+    echo '查看首次登录信息和指纹：sudo journalctl -u mmpanel -n 40 --no-pager'
+    echo '登录后前往「域名管理 → Cloudflare Tunnel」，用新域名验证后关闭 IP 入口。'
+    echo "备用入口：ssh -N -L 127.0.0.1:$port:127.0.0.1:$port 用户@服务器"
   fi
 }
 

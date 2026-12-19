@@ -34,7 +34,8 @@ case "$1" in
   start)
     read -ra cmd <<<"$(sed -n 's/^ExecStart=//p' "$unit")"
     [[ ${cmd[0]} == /usr/local/bin/mmpanel ]]
-    setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs "${cmd[@]}" </dev/null >/run/server.log 2>&1 9>&- &
+    grep -qx 'Environment=MMPANEL_SETUP_HTTPS=1' "$unit"
+    MMPANEL_SETUP_HTTPS=1 setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs "${cmd[@]}" </dev/null >/run/server.log 2>&1 9>&- &
     echo $! >/run/server.pid ;;
   stop) if [[ -s /run/server.pid ]]; then kill "$(cat /run/server.pid)"; sleep 1; : >/run/server.pid; fi ;;
   daemon-reload|enable|disable) : ;;
@@ -45,6 +46,8 @@ chmod 700 systemctl
 bash offline.sh --port 12889
 test -s /opt/mmpanel/data/mmpanel.db
 test "$(stat -c %u /opt/mmpanel/data/mmpanel.db)" = 65534
+grep -Eq 'MMPanel setup HTTPS SHA256=[0-9a-f]{64}$' /run/server.log
+curl --noproxy '*' --cacert /opt/mmpanel/data/.setup-https/certificate.pem -sf https://127.0.0.1:12889/ | grep MMPanel >/dev/null
 curl --noproxy '*' -sf http://127.0.0.1:12889/ | grep MMPanel >/dev/null
 test "$(curl --noproxy '*' -so /dev/null -w '%{http_code}' http://127.0.0.1:12889/api/me)" = 401
 echo "PASS isolated offline installation, non-root server, HTTP and admin gate"

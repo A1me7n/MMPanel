@@ -14,8 +14,7 @@ import (
 	"time"
 )
 
-// Configuration is supplied at startup, never by a request to the web UI.
-// A selected certificate alone cannot expose a previously private listener.
+// The UI can narrow a wildcard listener to loopback, never widen it.
 type listenerInfo struct {
 	Address         string `json:"address"`
 	Loopback        bool   `json:"loopback"`
@@ -25,7 +24,9 @@ type listenerInfo struct {
 	HTTPSLoopback   bool   `json:"https_loopback"`
 	HTTPSCloudflare bool   `json:"https_cloudflare"`
 	HTTPSError      string `json:"https_error"`
+	SetupHTTPS      bool   `json:"setup_https,omitempty"`
 	restart         func(string)
+	restrict        func() error
 }
 
 func localAddress(addr string) bool {
@@ -140,11 +141,15 @@ func (a *API) startOrigin(info listenerInfo) *http.Server {
 // configures a Cloudflare origin. In that mode the local Agent and SSH tunnel
 // keep their original loopback HTTP connection, including after a restart.
 func (a *API) ServePanel(addr, origin string) error {
+	addr, err := a.effectiveAddress(addr)
+	if err != nil {
+		return err
+	}
 	info := listenerInfo{Address: addr, Loopback: localAddress(addr), HTTPSAddress: origin, HTTPSCloudflare: origin != "", HTTPSLoopback: localAddress(origin)}
 	if origin != "" && !info.Loopback {
 		return errors.New("独立回源模式要求 -bind 使用 127.0.0.1 或 ::1，避免公开 HTTP 管理端口")
 	}
-	main, err := net.Listen("tcp", addr)
+	main, err := listenPanel(addr)
 	if err != nil {
 		return err
 	}
@@ -161,24 +166,44 @@ func (a *API) ServePanel(addr, origin string) error {
 			return errors.New("更新后无法绑定独立回源端口")
 		}
 	}
-	return a.serveMain(main.(*net.TCPListener), info, certName)
+	if s := a.tunnel.Load(); s != nil {
+		a.connector.Resume(a.dbPath, s.Ref.ID)
+	}
+	return a.serveMain(context.Background(), main, info, certName)
 }
 
 // Shutdown must wake Accept without giving up the port between HTTP and HTTPS.
-// ServePanel owns the socket and closes it only when the controller stops.
+// The outer serve loop owns the socket across protocol changes.
 type panelSocket struct{ *net.TCPListener }
 
 func (s panelSocket) Close() error { return s.SetDeadline(time.Now()) }
 
-func (a *API) serveMain(main *net.TCPListener, initial listenerInfo, certName string) error {
+func (a *API) serveMain(ctx context.Context, main *net.TCPListener, initial listenerInfo, certName string) error {
+	defer func() { main.Close() }()
+	type change struct {
+		cert   string
+		result chan error
+	}
+	var temporary *tls.Config
+	var reply chan error
+	var switchErr error
+	if setupLoopback(initial.Address) != "" && certName == "" {
+		cfg, fingerprint, err := setupCertificate(a.dbPath)
+		if err != nil {
+			return err
+		}
+		temporary = cfg
+		log.Printf("MMPanel setup HTTPS SHA256=%s", fingerprint)
+	}
 	for ready := a.OnReady; ; ready = nil {
 		info := initial
 		srv := &http.Server{Addr: info.Address, Handler: a, ReadHeaderTimeout: 20 * time.Second}
-		next := make(chan string, 1)
+		var ln net.Listener = panelSocket{main}
+		next := make(chan change, 1)
 		if info.HTTPSAddress == "" {
 			info.TLS = certName != ""
-			info.restart = func(name string) {
-				next <- name
+			switchWeb := func(c change) {
+				next <- c
 				go func() {
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
@@ -187,14 +212,45 @@ func (a *API) serveMain(main *net.TCPListener, initial listenerInfo, certName st
 					}
 				}()
 			}
+			info.restart = func(name string) { switchWeb(change{cert: name}) }
+			if !info.TLS && temporary != nil && !info.Loopback {
+				info.SetupHTTPS = true
+				srv.Handler = a.setupHandler()
+				ln = setupListener(ln, temporary)
+				info.restrict = func() error {
+					result := make(chan error, 1)
+					switchWeb(change{result: result})
+					return <-result
+				}
+			}
 			a.listener.Store(&info)
 		}
-		err := a.serveWeb(srv, panelSocket{main}, info, certName, ready)
+		if reply != nil {
+			reply <- switchErr
+			reply = nil
+		}
+		stop := context.AfterFunc(ctx, func() { _ = srv.Close() })
+		err := a.serveWeb(srv, ln, info, certName, ready)
+		stop()
 		if !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
 		select {
-		case certName = <-next:
+		case c := <-next:
+			if c.result != nil {
+				replacement, e := a.restrictListener(main, info.Address)
+				if replacement == nil {
+					c.result <- e
+					return e
+				}
+				main = replacement
+				if e == nil {
+					initial = listenerInfo{Address: setupLoopback(info.Address), Loopback: true}
+				}
+				reply, switchErr = c.result, e
+				continue
+			}
+			certName = c.cert
 			if err := main.SetDeadline(time.Time{}); err != nil {
 				return err
 			}
@@ -210,6 +266,8 @@ func (a *API) serveWeb(srv *http.Server, main net.Listener, info listenerInfo, c
 			return a.keyPair(a.CertificateName(hello.ServerName, certName))
 		}}
 		log.Printf("MMPanel 主控已启动: https://%s", info.Address)
+	} else if info.SetupHTTPS {
+		log.Printf("MMPanel 临时 HTTPS 入口已启动: https://%s，Tunnel 使用本机 HTTP", info.Address)
 	} else {
 		log.Printf("MMPanel 主控已启动: http://%s", info.Address)
 	}

@@ -59,10 +59,15 @@ func tunnelHostname(base string) string {
 
 func (a *API) tunnelOrigin() (string, error) {
 	l := a.listener.Load()
-	if l == nil || !l.Loopback || !localAddress(l.Address) || l.TLS {
-		return "", errors.New("请先让主控使用回环 HTTP 监听，例如 127.0.0.1:12889。独立 HTTPS 回源入口可以保留")
+	if l != nil && !l.TLS {
+		if l.Loopback && localAddress(l.Address) {
+			return "http://" + l.Address, nil
+		}
+		if local := setupLoopback(l.Address); local != "" && l.SetupHTTPS {
+			return "http://" + local, nil
+		}
 	}
-	return "http://" + l.Address, nil
+	return "", errors.New("Tunnel 需要本机 HTTP 回源。请检查主控监听地址和服务证书，独立 HTTPS 入口可以保留")
 }
 
 func (a *API) registerTunnelRoutes(m *http.ServeMux) {
@@ -73,6 +78,8 @@ func (a *API) registerTunnelRoutes(m *http.ServeMux) {
 	for route, handler := range map[string]http.HandlerFunc{
 		"GET /api/cf/tunnel":          a.hTunnelStatus,
 		"POST /api/cf/tunnel/create":  a.hCreateTunnel,
+		"POST /api/cf/tunnel/install": a.hInstallTunnel,
+		"POST /api/cf/tunnel/finish":  a.hFinishTunnel,
 		"POST /api/cf/tunnel/token":   a.hTunnelToken,
 		"POST /api/cf/tunnel/preview": a.hTunnelPlan,
 		"POST /api/cf/tunnel/apply":   a.hTunnelPlan,
@@ -105,8 +112,14 @@ func (a *API) hTunnelStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	bindings := []map[string]string{}
 	out := map[string]any{"ok": true, "configured": token != "", "origin": origin, "tunnel": nil, "panel_url": a.publishedURL("panel"), "base_url": a.publishedURL("sub")}
+	l := a.listener.Load()
+	out["public_entry"] = l != nil && l.SetupHTTPS && l.restrict != nil
+	out["loopback_only"] = l != nil && l.Loopback
+	out["via_panel"] = a.viaTunnelPanel(r)
+	id := ""
 	if s := a.tunnel.Load(); s != nil {
 		t := s.Ref
+		id = t.ID
 		status := "unknown"
 		if token != "" {
 			ctx, cancel := context.WithTimeout(r.Context(), cfTimeout)
@@ -120,7 +133,6 @@ func (a *API) hTunnelStatus(w http.ResponseWriter, r *http.Request) {
 			problem = "请重新连接 Cloudflare 以管理已创建的 Tunnel"
 		}
 		out["tunnel"] = map[string]string{"id": t.ID, "name": t.Name, "zone_id": t.ZoneID, "status": status}
-		out["command"] = tunnelInstallCommand(t.ID)
 		for _, b := range s.Bindings {
 			if b.Origin != origin && problem == "" {
 				problem = "主控监听地址已改变，请恢复原监听地址或解绑后重新绑定"
@@ -131,6 +143,11 @@ func (a *API) hTunnelStatus(w http.ResponseWriter, r *http.Request) {
 		problem = "本地 Tunnel 记录异常，请先核对主控备份"
 	}
 	out["bindings"] = bindings
+	managed := a.connector.Status(a.dbPath, id)
+	out["managed"] = managed
+	if id != "" && !managed.Installed {
+		out["command"] = tunnelInstallCommand(id)
+	}
 	out["problem"] = problem
 	writeJSON(w, out)
 }
@@ -225,6 +242,10 @@ func (a *API) hTunnelToken(w http.ResponseWriter, r *http.Request) {
 	s := a.tunnel.Load()
 	if s == nil {
 		writeErr(w, 409, "请先创建专用 Tunnel")
+		return
+	}
+	if a.connector.Status(a.dbPath, s.Ref.ID).Installed {
+		writeErr(w, 409, "连接器由主控托管，请通过向导修复，不要重复安装")
 		return
 	}
 	token := a.cfSavedToken(w)

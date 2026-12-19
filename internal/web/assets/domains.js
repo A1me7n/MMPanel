@@ -1,6 +1,6 @@
 import { bindingTarget, renderBindings } from './bindings.js'
 import { esc, icon, formDialog } from './ui.js'
-import { tunnelPanel } from './tunnel.js'
+import { tunnelPanel, canConfigureCF, httpsGuide } from './tunnel.js'
 
 const post = body => ({ method:'POST', body })
 const shortDate = t => new Date(t * 1000).toLocaleDateString('zh-CN')
@@ -15,15 +15,17 @@ const tokenGuide = `<ol class="dm-steps">
 </ol>`
 
 function tokenDialog(current, ctx) {
+  if (!canConfigureCF()) return
   const box = formDialog(current ? '更换 Cloudflare 令牌' : '连接 Cloudflare', `
     ${tokenGuide}
     ${current ? '<p class="dm-notice">新令牌将替换主控保存的令牌。请确保它仍有已有域名的权限，避免自动续签失败。</p>' : ''}
-    ${!window.isSecureContext ? '<p class="warn">当前连接未加密，请通过 HTTPS 或本机 SSH 隧道管理令牌。</p>' : ''}
     <label>API 令牌<input name="token" type="password" required autocomplete="new-password" spellcheck="false" placeholder="粘贴 API Token"></label>
     <p class="muted">保存前会读取可访问的区域列表，实际写入时才会验证 DNS 编辑权限。</p>`,
     async ({ token }) => {
+      if (!canConfigureCF()) throw Error('请先通过 HTTPS 或本机回环地址打开面板')
       if (!token.trim()) throw Error('请填写 API 令牌')
-      const saved = await ctx.api('/api/cf/token', post({token:token.trim()}))
+      field.value = ''
+      const saved = await ctx.api('/api/cf/token', {...post({token:token.trim()}),redirect:'error'})
       ctx.toast('令牌已保存')
       await ctx.refresh({configured:true,...saved})
     }, '验证并保存')
@@ -430,7 +432,7 @@ async function cloudPanel(root, bindings, ctx, tunnel) {
     catch (e) { error = e.message }
     loading = false
     if (!root.isConnected) return
-    const configured = data?.configured
+    const configured = data?.configured, safe = canConfigureCF()
     disconnected = !configured && !error
     const zones = data?.zones || []
     const status = error ? '连接异常' : configured ? '已连接' : '未连接'
@@ -444,38 +446,39 @@ async function cloudPanel(root, bindings, ctx, tunnel) {
       </div></div>
       <div class="row">
         ${configured || error ? `<button data-refresh>${icon('refresh')} 重新读取</button>` : ''}
-        <button data-token class="${configured?'':'pri'}">${configured || error ? '更换令牌' : '连接 Cloudflare'}</button>
-        ${configured || error ? '<button class="del" data-unbind>解绑</button>' : ''}
+        ${safe?`<button data-token class="${configured?'':'pri'}">${configured || error ? '更换令牌' : '连接 Cloudflare'}</button>
+        ${configured || error ? '<button class="del" data-unbind>解绑</button>' : ''}`:''}
       </div>
     </div>
+    ${safe?'':httpsGuide()}
     ${error ? `<p class="error" role="alert">${esc(error)}</p>` : ''}
     ${configured && !zones.length ? '<p class="dm-notice">未读取到区域，请检查区域读取权限和令牌的资源范围。</p>' : ''}
-    ${zones.length ? '<section class="dm-main stack"></section>' : ''}`
+    ${safe && zones.length ? '<section class="dm-main stack"></section>' : ''}`
     const openToken = root.querySelector('[data-token]')
     const options = {...ctx,refresh:load}
-    openToken.onclick = () => tokenDialog(configured || error,options)
+    if (openToken) openToken.onclick = () => tokenDialog(configured || error,options)
     if (configured || error) {
       root.querySelector('[data-refresh]').onclick = () => load()
-      root.querySelector('[data-unbind]').onclick = () => disconnect(options)
+      if (openToken) root.querySelector('[data-unbind]').onclick = () => disconnect(options)
     }
-    if (zones.length) {
+    if (safe && zones.length) {
       pick = queryForm(root.querySelector('.dm-main'),zones,ctx,bindings)
       const current = bindingTarget(bindings)
       if (pending && current?.domain===pending.domain) pick(current)
       else if (current) pick(current,false)
       pending = null
     }
-    await tunnel(zones, () => openToken.click())
+    await tunnel(zones, () => openToken?.click())
   }
   await load()
 }
 
 export async function renderDomains(host,ctx) {
   host.innerHTML = `<div class="stack">
-    <div data-bindings></div>
     <section class="card stack dm-panel dm-tunnel" data-tunnel>
       <div class="between"><h2>Cloudflare Tunnel</h2><span role="status" class="muted">正在读取区域…</span></div>
     </section>
+    <div data-bindings></div>
     <section class="card stack dm-panel" data-cloudflare></section>
   </div>`
   const bindings = host.querySelector('[data-bindings]')

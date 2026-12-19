@@ -173,6 +173,10 @@ func (a *API) cfSavedToken(w http.ResponseWriter) string {
 // Listing the zones verifies the permission we actually need. The older
 // /user/tokens/verify endpoint rejects valid account-owned API tokens.
 func (a *API) hCFToken(w http.ResponseWriter, r *http.Request) {
+	if r.TLS == nil && !localAddress(r.RemoteAddr) && !isTunnelRequest(r) {
+		writeErr(w, 403, "请通过 HTTPS 或本机访问面板后再连接 Cloudflare")
+		return
+	}
 	var req struct {
 		Token string `json:"token"`
 	}

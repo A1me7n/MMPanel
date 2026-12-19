@@ -160,6 +160,11 @@ func (a *API) localPlan(q tunnelChange, s *tunnelSettings, r *http.Request) (tun
 		if b == nil || b.Host != q.Host || b.ZoneID != q.ZoneID {
 			return p, errors.New("未找到一致的绑定，请刷新 Tunnel 状态")
 		}
+		if q.Kind == "panel" && isTunnelRequest(r) {
+			if l := a.listener.Load(); l != nil && l.Loopback && !l.HTTPSActive {
+				return p, errors.New("当前正在使用此 Tunnel。请先从 SSH 转发或其他已验证的面板入口登录，再解绑")
+			}
+		}
 		p.Origin = b.Origin
 		key := panelBaseKey
 		if q.Kind == "sub" {

@@ -1,4 +1,4 @@
 package api
 
 // Version identifies the controller and Agent built from the same source.
-const Version = "0.17.1"
+const Version = "0.18.0"

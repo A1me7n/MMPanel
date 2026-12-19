@@ -45,6 +45,7 @@ func TestCFConnection(t *testing.T) {
 		c.request(method, path, nil, 401)
 	}
 	c.login()
+	c.request("POST", tokenPath, map[string]string{"token": "over-http"}, 403)
 	if !strings.Contains(c.request("GET", zonePath, nil, 200).Body.String(), `"configured":false`) {
 		t.Fatal("fresh panel should not be connected")
 	}
@@ -73,7 +74,14 @@ func TestCFConnection(t *testing.T) {
 	})
 	post := func(token string, status int) string {
 		t.Helper()
-		rec := c.request("POST", tokenPath, map[string]string{"token": token}, status)
+		body, _ := json.Marshal(map[string]string{"token": token})
+		r := httptest.NewRequest("POST", "https://panel.example.test"+tokenPath, strings.NewReader(string(body)))
+		r.AddCookie(c.session)
+		rec := httptest.NewRecorder()
+		c.app.ServeHTTP(rec, r)
+		if rec.Code != status {
+			t.Fatalf("unexpected token response %d, want %d", rec.Code, status)
+		}
 		if strings.Contains(rec.Body.String(), "secret") || strings.Contains(rec.Body.String(), "private") {
 			t.Fatal("provider error or credentials leaked")
 		}

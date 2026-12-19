@@ -51,7 +51,8 @@ export function renderListener(host, state, cert, publicAddress, dirty) {
     notes.push(state.tls ? '已启用主控 HTTPS。请从外部设备验证访问。' : '使用 HTTPS 反向代理时，主控证书留空。')
   }
   host.innerHTML = `<div class="dm-runtime">
-    <div class="row"><span>主控 ${main}</span><code>${esc(state.address)}</code>${state.loopback?'<span class="tag">仅本机</span>':''}</div>
+    <div class="row"><span>主控 ${state.setup_https?'临时 HTTPS':main}</span><code>${esc(state.address)}</code>${state.loopback?'<span class="tag">仅本机</span>':''}</div>
+    ${state.setup_https?'<p class="muted">已提供本机 HTTP 回源。可前往「域名管理」一键接入 Tunnel，验证新域名后关闭 IP 入口。</p>':''}
     ${separate?`<div class="row"><span>独立 HTTPS</span><code>${esc(separate)}</code>
       <span class="tag ${state.https_active?'on':''}">${state.https_active?'监听中':'未监听'}</span></div>`:''}
     ${state.https_error?`<p class="error">${esc(state.https_error)}</p>`:''}

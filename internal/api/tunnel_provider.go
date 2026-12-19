@@ -142,19 +142,26 @@ func tunnelConnectorToken(ctx context.Context, token string, t tunnelRef) (strin
 	if len(encoded) > 8192 || strings.ContainsAny(encoded, "\r\n") {
 		return "", cfBadResponse
 	}
-	// Match cloudflared's standard Base64 wire format and check ownership
-	// before handing a secret to the operator. Never include it in an error.
+	if !validConnectorToken(encoded, t.AccountID, t.ID) {
+		return "", errors.New("无法确认连接令牌属于当前 Tunnel，请重新获取")
+	}
+	return encoded, nil
+}
+
+// Check the account when fetching a new credential. On a local restart the
+// tunnel UUID must still match the controller's current database.
+func validConnectorToken(encoded, account, id string) bool {
+	if !validTunnelID(id) || len(encoded) > 8192 || strings.ContainsAny(encoded, "\r\n") {
+		return false
+	}
 	var wire struct {
 		Account string `json:"a"`
 		ID      string `json:"t"`
 		Secret  []byte `json:"s"`
 	}
 	data, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil || json.Unmarshal(data, &wire) != nil || wire.Account != t.AccountID ||
-		!strings.EqualFold(wire.ID, t.ID) || len(wire.Secret) == 0 {
-		return "", errors.New("无法确认连接令牌属于当前 Tunnel，请重新获取")
-	}
-	return encoded, nil
+	return err == nil && json.Unmarshal(data, &wire) == nil && cfID.MatchString(wire.Account) &&
+		(account == "" || wire.Account == account) && strings.EqualFold(wire.ID, id) && len(wire.Secret) > 0
 }
 
 type tunnelConfigResult struct {

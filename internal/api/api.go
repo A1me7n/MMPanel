@@ -44,6 +44,7 @@ type API struct {
 	diagnostics      diagnosticGate
 	subscriptionHost atomic.Pointer[subscriptionHost]
 	tunnel           atomic.Pointer[tunnelSettings]
+	connector        managedConnector
 	subAccess        subFailureLimiter
 	listener         atomic.Pointer[listenerInfo]
 }

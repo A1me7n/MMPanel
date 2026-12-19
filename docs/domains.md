@@ -14,11 +14,11 @@
 
 **保存绑定、写入 DNS 和提供 HTTPS 是三个独立操作。** DNS 由其他服务商管理时，可以跳过 Cloudflare 连接，直接绑定已配置的地址。
 
-测试面板默认只监听 `127.0.0.1:12889`。把域名指向 VPS 公网 IP 或开启 Cloudflare 代理，都无法直接访问这个回环地址。可在同机用 HTTPS 反向代理转发到该地址，或配置 [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/)。先检查 443 端口是否已有服务，保留原有访问方式。
+新装的 systemd 主控默认提供临时 HTTPS 登录入口。通过 [Cloudflare Tunnel](tunnel.md) 完成配置后，主监听只接受本机连接。此时将 A 记录指向 VPS 公网 IP 无法直达主监听，请使用已绑定的 Tunnel 域名。也可保留独立回源入口或本机反向代理。
 
 ## 使用专用 Tunnel
 
-在「域名管理 → Cloudflare Tunnel」创建隧道并安装主控机连接器。连接正常后预览和确认面板、订阅域名，向导会一并处理路由与代理 CNAME。新域名无需预建 A 记录或开放公网管理端口。已有独立回源可以先保留，详细步骤和回退方法见 [Tunnel 接入](tunnel.md)。
+在「域名管理 → Cloudflare Tunnel」点击「一键创建并连接」，主控会自动安装连接器。连接正常后预览和确认面板、订阅域名，向导会一并处理路由与代理 CNAME。新域名无需预建 A 记录。已有独立回源可以先保留，详细步骤和回退方法见 [Tunnel 接入](tunnel.md)。
 
 ## 连接 Cloudflare 并设置解析
 
