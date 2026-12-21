@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"mmpanel/internal/store"
 )
 
 func TestSourceHTTPSPolicy(t *testing.T) {
@@ -101,9 +103,11 @@ func TestSourceNetworkTLSAndRedirects(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/start":
+			w.Header().Set("Subscription-Userinfo", "total=1")
 			w.Header().Set("Set-Cookie", "secret=test")
 			http.Redirect(w, r, "/sub", 302)
 		case "/sub":
+			w.Header().Set("Subscription-Userinfo", "upload=0; download=5; total=20; expire=2000000000")
 			w.Header().Set("Content-Encoding", "gzip")
 			z := gzip.NewWriter(w)
 			io.WriteString(z, node)
@@ -124,7 +128,9 @@ func TestSourceNetworkTLSAndRedirects(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(ts.Certificate())
 	var dials, calls atomic.Int32
+	var usage store.SourceUsage
 	n := sourceNetwork{
+		usage: &usage,
 		roots: roots,
 		lookup: func(ctx context.Context, network, host string) ([]netip.Addr, error) {
 			calls.Add(1)
@@ -143,6 +149,9 @@ func TestSourceNetworkTLSAndRedirects(t *testing.T) {
 	}
 	ctx := t.Context()
 	nodes, skipped, err := n.fetch(ctx, "https://example.com/start?session=test")
+	if usage.Remaining == nil || *usage.Remaining != 15 || usage.CollectedAt == 0 || usage.Expire != 2000000000 {
+		t.Fatal("missing usage from final successful response")
+	}
 	if err != nil || len(nodes) != 1 || nodes[0].URI != node || skipped != 0 || dials.Load() != 2 || calls.Load() != 2 {
 		t.Fatalf("TLS request failed: %v", err)
 	}

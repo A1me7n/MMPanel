@@ -145,6 +145,10 @@ func (s *Store) DeleteCert(id int64) error {
 // SetCFToken migrates legacy quick-issue copies of the old token before it is
 // rotated or unlinked. Keep credentials for unrelated DNS accounts intact.
 func (s *Store) SetCFToken(token, verifiedAt string) error {
+	return s.SetCFTokenWithAudit(token, verifiedAt, SecurityEvent{})
+}
+
+func (s *Store) SetCFTokenWithAudit(token, verifiedAt string, event SecurityEvent) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -173,5 +177,5 @@ func (s *Store) SetCFToken(token, verifiedAt string) error {
    ON CONFLICT(key) DO UPDATE SET value=excluded.value`, token, verifiedAt); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return commitWithAudit(tx, event)
 }

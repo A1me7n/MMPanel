@@ -57,7 +57,7 @@ func vpsOrigin(r *http.Request) bool {
 		r.URL.RawQuery == "" && http.NewCrossOriginProtection().Check(r) == nil
 }
 
-func (a *API) hService(w http.ResponseWriter, r *http.Request, c *agentConn) {
+func (a *API) hService(w http.ResponseWriter, r *http.Request, c *agentConn, allowControl bool) {
 	if !vpsOrigin(r) {
 		writeErr(w, 403, "请通过 HTTPS 或本机回环地址在面板内操作")
 		return
@@ -69,6 +69,10 @@ func (a *API) hService(w http.ResponseWriter, r *http.Request, c *agentConn) {
 	op := VPSRequest{Mode: "service", Service: req.Service, Action: req.Action}
 	if !op.ValidService() {
 		writeErr(w, 400, "请选择 Xray 或 sing-box 的服务操作")
+		return
+	}
+	if op.Action != "logs" && !allowControl {
+		writeErr(w, 403, "此 VPS 已关闭服务启停权限，仍可查看分类日志")
 		return
 	}
 	server, err := a.st.GetServer(c.srvID)

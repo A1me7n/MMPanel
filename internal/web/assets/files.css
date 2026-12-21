@@ -1,0 +1,9 @@
+.file-page code,.file-page select,.file-editor p,.file-row {overflow-wrap:anywhere;max-width:100%}
+.file-page code {color:var(--primary)}
+.file-row {display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;border-top:1px solid var(--line);padding:14px 0}
+.file-row small {display:block;margin-top:4px}
+.file-row svg {color:var(--primary);vertical-align:middle}
+.file-editor textarea,.file-tail {font:13px/1.6 var(--mono);tab-size:4}
+.file-tail {padding:15px;max-height:52vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft)}
+.file-editor[data-busy] button {pointer-events:none;opacity:.6}
+.file-editor p {font-family:var(--mono)}

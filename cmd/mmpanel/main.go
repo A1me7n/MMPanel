@@ -29,6 +29,13 @@ import (
 const agentVersion = api.Version
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--disable-allowlist" {
+		if err := runDisableAllowlist(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "停用管理 IP 白名单失败。", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && (os.Args[1] == "--reset-password" || os.Args[1] == "reset-password") {
 		if err := runPasswordReset(os.Args[2:], os.Stderr, readHiddenPassword); err != nil {
 			fmt.Fprintln(os.Stderr, "重置失败，密码未修改。", err)
@@ -59,6 +66,7 @@ func runMaster(args []string) {
 		fmt.Fprintln(fs.Output(), "启动主控：mmpanel [选项]")
 		fs.PrintDefaults()
 		fmt.Fprintln(fs.Output(), "本机重置管理员密码：mmpanel --reset-password [--data 数据目录] [--admin 用户名]")
+		fmt.Fprintln(fs.Output(), "本机停用管理 IP 白名单：mmpanel --disable-allowlist [--data 数据目录]")
 	}
 	port := fs.Int("port", 12889, "监听端口")
 	bind := fs.String("bind", "", "监听地址，留空监听所有接口")
@@ -383,7 +391,15 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 	if caps != nil && manager != nil && strings.HasPrefix(wsURL, "wss://") && vpsSecure(wsURL) {
 		caps.TerminalUser = localAgentTerminalUser()
 	}
-	if err := send(map[string]any{"type": "hello", "version": agentVersion, "monitor_only": watch, "diagnostics": !watch, "vps_management": !watch && manager != nil, "agent_ops": caps}); err != nil {
+	hello := map[string]any{"type": "hello", "version": agentVersion, "monitor_only": watch, "diagnostics": !watch, "vps_management": !watch && manager != nil, "agent_ops": caps}
+	if !watch {
+		hello["deployment_checks"] = true
+		hello["can_files"] = agentFilesEnabled(wsURL)
+		hello["components"] = manager != nil
+		hello["component_write"] = manager != nil && componentWritesAllowed(wsURL)
+		hello["last_task"] = ops.lastTask
+	}
+	if err := send(hello); err != nil {
 		return err
 	}
 	if err := ops.confirmTrial(c); err != nil {
@@ -425,19 +441,24 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 
 	for {
 		var m struct {
-			Upgrade   *update.Image        `json:"upgrade"`
-			Type      string               `json:"type"`
-			ID        string               `json:"id"`
-			Domain    string               `json:"domain"`
-			Email     string               `json:"email"`
-			Config    json.RawMessage      `json:"config"`
-			SingBox   json.RawMessage      `json:"singbox"`
-			WireGuard map[string]string    `json:"wireguard"`
-			Ext       []agentExt           `json:"ext"`
-			Files     []agentFile          `json:"files"`
-			Ports     []api.DiagnosticPort `json:"ports"`
-			VPS       *api.VPSRequest      `json:"vps"`
-			Terminal  *api.TerminalFrame   `json:"terminal"`
+			Preflight   *api.PreflightRequest `json:"preflight"`
+			Component   *api.ComponentRequest `json:"component"`
+			Version     string                `json:"version"`
+			TaskID      string                `json:"task_id"`
+			Upgrade     *update.Image         `json:"upgrade"`
+			Type        string                `json:"type"`
+			ID          string                `json:"id"`
+			Domain      string                `json:"domain"`
+			Email       string                `json:"email"`
+			Config      json.RawMessage       `json:"config"`
+			SingBox     json.RawMessage       `json:"singbox"`
+			WireGuard   map[string]string     `json:"wireguard"`
+			Ext         []agentExt            `json:"ext"`
+			Files       []agentFile           `json:"files"`
+			Ports       []api.DiagnosticPort  `json:"ports"`
+			FileRequest *api.FileRequest      `json:"file_request"`
+			VPS         *api.VPSRequest       `json:"vps"`
+			Terminal    *api.TerminalFrame    `json:"terminal"`
 		}
 		if err := c.ReadJSON(&m); err != nil {
 			return err
@@ -449,12 +470,20 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 			continue
 		}
 		if ops.upgrading.Load() && m.Type != "status" && m.Type != "traffic" {
-			if err := send(map[string]any{"type": "result", "id": m.ID, "ok": false, "msg": "Agent 正在升级，请等待回连"}); err != nil {
+			if err := send(map[string]any{"type": "result", "id": m.ID, "version": m.Version, "ok": false, "msg": "Agent 正在升级，请等待回连"}); err != nil {
 				return err
 			}
 			continue
 		}
 		switch m.Type {
+		case "file-op":
+			report := api.FileReport{Error: "path"}
+			if agentFilesEnabled(wsURL) {
+				report = manageFiles("/var/lib/mmpanel/files", m.FileRequest)
+			}
+			if err := send(map[string]any{"type": "result", "id": m.ID, "ok": report.Error == "", "file_report": report}); err != nil {
+				return err
+			}
 		case "terminal":
 			if caps != nil && caps.TerminalUser != "" {
 				terminal.Handle(m.Terminal, caps.TerminalUser, openLocalAgentTerminal, func(f api.TerminalFrame) error {
@@ -477,12 +506,26 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 				continue
 			}
 			_ = send(map[string]any{"type": "diagnostics", "id": m.ID, "ok": true, "checks": diagnoseListeners(m.Ports)})
+		case "component":
+			status, code := handleComponent(m.Component, wsURL, cfgPath, svc, sbCfgPath, sbSvc)
+			_ = send(map[string]any{"type": "result", "id": m.ID, "ok": code == "", "component": status, "msg": code})
+		case "deployment-check":
+			report := deploymentPreflight(m.Preflight)
+			_ = send(map[string]any{"type": "result", "id": m.ID, "ok": report != nil, "preflight": report})
+		case "deployment-task":
+			result := ops.findTask(m.TaskID, m.Version)
+			_ = send(map[string]any{"type": "result", "id": m.ID, "ok": result != nil, "last_task": result})
 		case "apply":
+			if prev := ops.findTask(m.ID, m.Version); prev != nil {
+				_ = send(map[string]any{"type": "result", "id": prev.ID, "version": prev.Version, "ok": prev.OK, "msg": prev.Msg})
+				continue
+			}
 			if manager != nil {
 				manager.pending = nil
 			}
 			msg, err := applyConfig(cfgPath, svc, sbCfgPath, sbSvc, m.Files, m.Config, m.SingBox, m.WireGuard, m.Ext)
-			_ = send(map[string]any{"type": "result", "id": m.ID, "ok": err == nil, "msg": msg})
+			ops.rememberTask(m.ID, m.Version, err == nil, msg)
+			_ = send(map[string]any{"type": "result", "id": m.ID, "version": m.Version, "ok": err == nil, "msg": msg})
 		case "status":
 			running := isActive(svc)
 			_ = send(map[string]any{"type": "status", "id": m.ID, "ok": true, "xray_running": running})

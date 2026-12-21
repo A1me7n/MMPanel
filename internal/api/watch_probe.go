@@ -164,6 +164,9 @@ func (a *API) probeSubscription(c watchConfig) watchResult {
 	if err != nil || s == nil {
 		return watchUnknown("订阅不存在或无法读取")
 	}
+	if s.Paused {
+		return watchUnknown("订阅已暂停")
+	}
 	if s.ExpireAt > 0 && time.Now().Unix() > s.ExpireAt {
 		return watchFailure("订阅已过期")
 	}
@@ -177,7 +180,7 @@ func (a *API) probeSubscription(c watchConfig) watchResult {
 	if len(p.Entries) == 0 {
 		return watchFailure("当前格式没有可发布的节点")
 	}
-	body, _ := a.renderSub(p.Entries, s.Name, c.Format, s.TemplateID)
+	body, _ := a.renderWithStrategy(p.Entries, s.Name, c.Format, s.TemplateID, s.Strategy)
 	if len(bytes.TrimSpace(body)) == 0 {
 		return watchFailure("导出内容为空")
 	}

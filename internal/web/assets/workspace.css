@@ -1,0 +1,45 @@
+.rail .brand {height:64px}
+.rail #nav-search {margin:0 4px 8px;color:#f0f6ff;background:#ffffff0d;border-color:#ffffff19;padding:8px 11px}
+.rail #nav-search::placeholder,#nav-empty {color:#acbed3}
+#nav-empty {margin:10px}
+.rail nav details {margin:4px 0}
+.rail nav details>summary {margin:0;display:flex;align-items:center;padding:8px 12px;font-weight:500;letter-spacing:.05em}
+.rail nav a {padding:8px 12px;font-size:13px}
+.rail nav a.active {background:#16423f;color:#71eacc}
+.desk-links {border-top:1px solid var(--line);padding-top:14px;gap:12px 20px}
+.desk .desk-links {border:none;padding:0}
+.desk-links a,.desk header a {font-size:13px}
+.desk-tiles,.desk-columns {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+.desk-columns {grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+.desk .card {display:flex;flex-direction:column;gap:12px;min-width:0;overflow-wrap:anywhere}
+.desk-tiles a {align-items:flex-start;gap:5px;transition:border-color .15s;color:var(--ink)}
+.desk-tiles a:hover {border-color:var(--primary)}
+.desk-tiles a span,.desk-item span {display:flex;align-items:center;gap:8px;font-size:13px}
+.desk-tiles svg {color:var(--primary)}
+.desk-tiles a:nth-child(2) svg {color:var(--blue)}
+.desk-tiles a:nth-child(3) svg {color:var(--purple)}
+.desk-tiles a:nth-child(4) svg {color:var(--gold)}
+.desk strong {font-size:27px;line-height:1.35;letter-spacing:-.5px}
+.desk h2 {font-size:16px}
+.desk-scroll {max-height:230px;overflow:auto;scrollbar-width:thin}
+.desk-item {width:100%;padding:10px 0;justify-content:space-between;color:var(--ink);font-size:13px}
+.desk-item + .desk-item {border-top:1px solid var(--line)}
+.desk-item small {display:block;margin-top:3px}
+.desk-item span {color:var(--muted);white-space:nowrap}
+.desk-item .spark {width:72px;color:var(--acc)}
+.desk-graph {flex:1;min-height:118px;display:flex;align-items:flex-end;justify-content:center;gap:2%;background:repeating-linear-gradient(to top,var(--line) 0 1px,transparent 1px 25%)}
+.desk-graph small {align-self:center;background:var(--surface);padding:4px}
+.desk-graph div {display:flex;flex:1;max-width:40px;flex-direction:column;justify-content:flex-end;height:100%;min-height:114px;border-radius:4px 4px 0 0;overflow:hidden}
+.desk-graph i {background:var(--blue)}
+.desk-graph i+i {background:var(--acc)}
+.desk-graph div:hover {opacity:.75}
+@media(max-width:1100px){
+  .desk-tiles {grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .desk-columns {grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:600px){
+  .desk .card {padding:15px}
+  .desk strong {font-size:23px}
+  .desk-links {gap:10px 14px}
+  .desk-item .spark {display:none}
+}

@@ -66,6 +66,7 @@ function history(r) {
 }
 
 function reason(r) {
+  if (r.upgrade_disabled) return '升级权限已关闭或无法核实，请检查「VPS 管理 → Agent 权限」'
   if (!r.online) return '等待 Agent 上线'
   if (r.watch) return '仅监控模式'
   if (!r.arch) return '暂不支持在线升级，请检查 Agent 版本和服务器地址'
@@ -73,7 +74,7 @@ function reason(r) {
 }
 
 function operation(r) {
-  if (!r.online || r.watch) return ''
+  if (!r.online || r.watch || r.upgrade_disabled) return ''
   if (r.upgrade) return 'release'
   return r.bootstrap ? 'bootstrap' : ''
 }

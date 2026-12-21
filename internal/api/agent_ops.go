@@ -92,30 +92,37 @@ func (c *agentConn) requestOperation(ctx context.Context, req msgOut) (msgIn, bo
 }
 
 func (a *API) hAgentOps(w http.ResponseWriter, r *http.Request) {
-	servers, err := a.st.ListServers()
+	servers, err := a.st.ListAgentAccess()
 	quality, qerr := a.readAgentQuality(time.Now())
 	if err != nil || qerr != nil {
 		writeErr(w, 500, "无法读取 Agent 记录")
 		return
 	}
 	type row struct {
-		ID        int64  `json:"id"`
-		Version   string `json:"version"`
-		Online    bool   `json:"online"`
-		Watch     bool   `json:"watch"`
-		Bootstrap bool   `json:"bootstrap"`
+		ID              int64  `json:"id"`
+		Version         string `json:"version"`
+		Online          bool   `json:"online"`
+		Watch           bool   `json:"watch"`
+		Bootstrap       bool   `json:"bootstrap"`
+		UpgradeDisabled bool   `json:"upgrade_disabled,omitempty"`
 		AgentCapabilities
 		Quality *agentQuality `json:"quality,omitempty"`
 		Job     agentJob      `json:"job"`
 	}
 	out := make([]row, 0, len(servers))
 	for _, s := range servers {
-		entry := row{ID: s.ID, Version: s.AgentVer, Quality: quality[s.ID], Job: a.hub.ops.job(s.ID)}
+		entry := row{ID: s.ID, Version: s.Version, Quality: quality[s.ID], Job: a.hub.ops.job(s.ID), UpgradeDisabled: !s.Permissions.Upgrade}
 		if c := a.hub.Get(s.ID); c != nil {
 			entry.Online, entry.Watch, entry.Version = true, c.readOnly(), c.version
 			if !entry.Watch {
 				entry.AgentCapabilities = c.ops
 				entry.Bootstrap = c.canBootstrap()
+				if entry.UpgradeDisabled {
+					entry.Upgrade, entry.Bootstrap = false, false
+				}
+				if !s.Permissions.Terminal {
+					entry.TerminalUser = ""
+				}
 			}
 		}
 		out = append(out, entry)

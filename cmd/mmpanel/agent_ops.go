@@ -16,6 +16,8 @@ import (
 )
 
 type agentRuntime struct {
+	// Only the command loop accesses this. Survives reconnects, not restarts.
+	lastTask  *api.AgentDeploymentResult
 	ready     func() error
 	timer     *time.Timer
 	lastProbe time.Time

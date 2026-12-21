@@ -104,12 +104,15 @@ func (a *API) resourceAlertLoop() {
 	defer ticker.Stop()
 	var states resourceStates
 	for range ticker.C {
+		a.taskBegin("resource", time.Now().Add(time.Minute))
 		var notices []string
 		states, notices = a.checkResourceAlerts(states, time.Now().Unix())
+		count := len(notices)
 		for len(notices) > 0 {
 			n := min(len(notices), 10)
 			a.notify("MMPanel · VPS 资源监控\n" + strings.Join(notices[:n], "\n"))
 			notices = notices[n:]
 		}
+		a.taskDone("resource", fmt.Sprintf("本轮产生 %d 条状态变化提醒", count), false)
 	}
 }

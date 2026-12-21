@@ -65,6 +65,10 @@ func clientConfig(core string, out map[string]any, port int, password string) ([
 // No shell, no inherited credentials, no management socket and no direct
 // outbound. A short-lived loopback client has one random password per check.
 func probeClient(parent context.Context, sp xray.InboundSpec, ip, target string) (string, string) {
+	return timedProbeClient(parent, sp, ip, target, nil)
+}
+
+func timedProbeClient(parent context.Context, sp xray.InboundSpec, ip, target string, latency *int64) (string, string) {
 	core, out := probeOutbound(sp, ip)
 	if out == nil {
 		return "unknown", "此组合未提供自动回测，请用对应客户端验证"
@@ -152,5 +156,9 @@ wait:
 	if err != nil || resp.StatusCode != 200 || !bytes.HasPrefix(bytes.TrimSpace(buf), []byte("<svg")) {
 		return "warn", "目标响应与面板图标不符（HTTP " + strconv.Itoa(resp.StatusCode) + "），请核对回源、访问限制和重定向"
 	}
-	return "pass", fmt.Sprintf("%s 经节点请求面板图标成功 · HTTPS 200 · %d ms", core, time.Since(start).Milliseconds())
+	ms := time.Since(start).Milliseconds()
+	if latency != nil {
+		*latency = ms
+	}
+	return "pass", fmt.Sprintf("%s 经节点请求面板图标成功 · HTTPS 200 · %d ms", core, ms)
 }

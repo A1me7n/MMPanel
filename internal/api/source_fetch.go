@@ -18,6 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"mmpanel/internal/store"
 	"mmpanel/internal/sub"
 )
 
@@ -143,6 +144,7 @@ type sourceNetwork struct {
 	dial   func(context.Context, string, string) (net.Conn, error)
 	roots  *x509.CertPool
 	local  map[netip.Addr]bool
+	usage  *store.SourceUsage
 }
 
 // Resolve each hop once. Reject the entire result on any forbidden address.
@@ -282,12 +284,16 @@ func (n sourceNetwork) fetch(ctx context.Context, raw string) ([]sub.Imported, i
 			if err != nil {
 				return nil, 0, err
 			}
-			return sub.ParseSource(body)
+			nodes, skipped, err := sub.ParseSource(body)
+			if err == nil && n.usage != nil {
+				*n.usage = sourceUserinfo(res.Header.Values("Subscription-Userinfo"), time.Now().Unix())
+			}
+			return nodes, skipped, err
 		}
 	}
 }
 
-func fetchSource(ctx context.Context, rawURL string) ([]sub.Imported, int, error) {
+func fetchSource(ctx context.Context, rawURL string, usage *store.SourceUsage) ([]sub.Imported, int, error) {
 	if err := validateSourceURL(rawURL); err != nil {
 		return nil, 0, err
 	}
@@ -295,6 +301,7 @@ func fetchSource(ctx context.Context, rawURL string) ([]sub.Imported, int, error
 	if err != nil {
 		return nil, 0, err
 	}
+	n.usage = usage
 	return n.fetch(ctx, rawURL)
 }
 

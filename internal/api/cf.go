@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"mmpanel/internal/store"
 )
 
 const cfOrigin = "https://api.cloudflare.com/client/v4"
@@ -208,7 +210,11 @@ func (a *API) hCFToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	at := strconv.FormatInt(time.Now().Unix(), 10)
-	if err := a.st.SetCFToken(token, at); err != nil {
+	var event store.SecurityEvent
+	if strings.TrimSpace(req.Token) != "" {
+		event = requestEvent(r, "cf_token_saved", "Cloudflare")
+	}
+	if err := a.st.SetCFTokenWithAudit(token, at, event); err != nil {
 		writeErr(w, 500, "保存 Cloudflare 令牌失败")
 		return
 	}
@@ -228,7 +234,7 @@ func (a *API) hCFDisconnect(w http.ResponseWriter, r *http.Request) {
 	}
 	cfWriteMu.Lock()
 	defer cfWriteMu.Unlock()
-	if err := a.st.SetCFToken("", ""); err != nil {
+	if err := a.st.SetCFTokenWithAudit("", "", requestEvent(r, "cf_token_removed", "Cloudflare")); err != nil {
 		writeErr(w, 500, "断开 Cloudflare 失败")
 		return
 	}

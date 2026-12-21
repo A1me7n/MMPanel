@@ -13,6 +13,7 @@ import (
 const qualityKey = "agent_quality_v1"
 const maxSources = 16
 const maxPoints = 288
+const qualityGap int64 = 295
 
 type qualitySample struct {
 	At int64 `json:"at"`
@@ -139,7 +140,7 @@ func (a *API) sampleQuality(ctx context.Context, manual bool) (int, error) {
 	if err != nil || len(q) == 0 {
 		return 0, err
 	}
-	gap := int64(295)
+	gap := qualityGap
 	if manual {
 		gap = 60
 	}

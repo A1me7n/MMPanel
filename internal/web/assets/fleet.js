@@ -182,6 +182,7 @@ function details(s,h) {
       <div class="between">${actions(s,true)}
         <span class="muted">连接延迟 ${latency(s)} · 最后在线 ${date(s.last_seen)}</span>
       </div>
+      <div class="row desk-links">${Object.entries({costs:'资产与续费',traffic:'业务流量',...s.monitor_only?{}:{inbounds:'节点管理',components:'组件管理',files:'文件管理'}}).map(([key,label])=>`<a href="#/${key}/${s.id}">${icon(key)} ${label}</a>`).join('')}</div>
     </div>
     ${billing(s,true)}
     <div class="grid2">

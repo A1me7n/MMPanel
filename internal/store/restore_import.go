@@ -19,11 +19,13 @@ import (
 // Only these tables and column names from the local schema are used in SQL.
 // Never install executable schema, triggers, or indexes from an uploaded file.
 var restoreTables = []string{
+	"line_samples",
 	"admins", "sessions", "servers", "server_meta", "monitor_samples",
 	"inbounds", "subscription_sources", "imported_nodes", "subscriptions", "certs", "users", "user_inbounds",
 	"security_events", "ip_bans", "templates", "traffic_daily", "acme_meta",
 	"settings", "server_deployments", "deployment_history",
 	"fleet_settings", "fleet_daily", "watches", "watch_hours", "watch_incidents",
+	"sub_devices", "sub_deliveries", "deployment_tasks", "deployment_versions",
 }
 
 var adminHashPattern = regexp.MustCompile(`^\$2[aby]\$[0-9]{2}\$[A-Za-z0-9./]{53}$`)
@@ -48,7 +50,10 @@ func importColumns(ctx context.Context, tx *sql.Tx, table string) (string, error
 		}
 		if !src.Valid {
 			switch table + "." + name {
+			case "sessions.public_id", "sessions.login_at", "sessions.active_at", "sessions.login_ip", "sessions.device":
+				continue
 			case "inbounds.up", "inbounds.down", "inbounds.core", "users.cycle_days", "users.last_reset_at",
+				"subscriptions.paused", "subscriptions.strategy", "subscriptions.alerts",
 				"subscriptions.deployed_only", "subscriptions.template_id", "subscriptions.import_ids", "subscriptions.imports_only",
 				"subscriptions.source_ids", "imported_nodes.source_id", "imported_nodes.source_pos",
 				"server_meta.monitor_only", "server_meta.node_domain":
@@ -90,7 +95,8 @@ func checkBackupSchema(ctx context.Context, tx *sql.Tx) (map[string]string, erro
 	columns := make(map[string]string)
 	for _, table := range restoreTables {
 		switch table {
-		case "monitor_samples", "server_deployments", "deployment_history", "imported_nodes", "subscription_sources",
+		case "line_samples", "monitor_samples", "server_deployments", "deployment_history", "imported_nodes", "subscription_sources",
+			"sub_devices", "sub_deliveries", "deployment_tasks", "deployment_versions",
 			"fleet_settings", "fleet_daily", "watches", "watch_hours", "watch_incidents":
 			var exists bool
 			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM incoming.sqlite_schema WHERE type='table' AND name=?)", table).Scan(&exists); err != nil {
@@ -182,6 +188,12 @@ func (s *Store) importBackup(ctx context.Context, path string, result *RestoreRe
 	}
 	counts := map[string]int64{"servers": 0, "inbounds": 0, "imported_nodes": 0, "subscription_sources": 0, "subscriptions": 0, "users": 0, "certs": 0}
 	for _, table := range restoreTables {
+		if table == "settings" {
+			if err := restoreAllowlist(ctx, tx, columns[table]); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM main."+table); err != nil {
 			return nil, err
 		}
@@ -213,6 +225,14 @@ func (s *Store) importBackup(ctx context.Context, path string, result *RestoreRe
 		return nil, err
 	}
 	if err := checkBackupAdmin(ctx, tx); err != nil {
+		return nil, err
+	}
+	// Never deliver security notices imported from another installation.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM main.settings WHERE key=?", LineScheduleKey); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO main.settings(key,value)
+		SELECT ?,CAST(COALESCE(MAX(id),0) AS TEXT) FROM main.security_events`, notificationCursor); err != nil {
 		return nil, err
 	}
 	if result != nil {

@@ -24,7 +24,7 @@ func (a *API) hBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	defer os.RemoveAll(dir)
 	path := filepath.Join(dir, "snapshot.db")
-	if err := a.st.Snapshot(r.Context(), path); err != nil {
+	if err := a.st.DownloadSnapshot(r.Context(), path); err != nil {
 		log.Printf("备份失败: %v", err)
 		writeErr(w, 500, "备份失败，请检查磁盘空间和主控日志")
 		return
@@ -39,6 +39,9 @@ func (a *API) hBackup(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"mmpanel-%s.db\"", time.Now().Format("20060102-150405")))
+	if r.Method == http.MethodGet {
+		a.audit(r, "backup_download", "")
+	}
 	http.ServeContent(w, r, "snapshot.db", time.Time{}, f)
 }
 

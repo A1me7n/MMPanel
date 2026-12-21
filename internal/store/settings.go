@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"strconv"
+	"time"
 )
 
 // ReadSetting 区分未配置与读取失败，认证流程不得把数据库错误当作未开启两步验证。
@@ -17,6 +18,10 @@ func (s *Store) ReadSetting(key string) (string, error) {
 
 // SetSettings 一次提交相关设置，防止只更新了部分字段。
 func (s *Store) SetSettings(values map[string]string) error {
+	return s.SetSettingsWithAudit(values, SecurityEvent{})
+}
+
+func (s *Store) SetSettingsWithAudit(values map[string]string, event SecurityEvent) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -24,6 +29,17 @@ func (s *Store) SetSettings(values map[string]string) error {
 	defer tx.Rollback()
 	for key, value := range values {
 		if _, err := tx.Exec("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, value); err != nil {
+			return err
+		}
+	}
+	return commitWithAudit(tx, event)
+}
+
+// Caller defers Rollback. Security-sensitive local writes and the associated
+// event either both become visible or neither does.
+func commitWithAudit(tx *sql.Tx, event SecurityEvent) error {
+	if event.Kind != "" {
+		if _, err := tx.Exec("INSERT INTO security_events(at,ip,kind,username,detail) VALUES(?,?,?,?,?)", time.Now().Unix(), event.IP, event.Kind, event.Username, event.Detail); err != nil {
 			return err
 		}
 	}

@@ -84,7 +84,7 @@ export async function serverAction(action,s,groups,refresh) {
     return
   }
   if (action === 'diagnose') return diagnose(s.id)
-  if (action === 'manage-vps') return manageVPS(s)
+  if (action === 'manage-vps') return manageVPS(s,'status',refresh)
   if (action === 'agent-upgrade') return upgradeAgent(s,refresh)
   if (action === 'deploy') return reviewDeployment(s,refresh)
   if (action !== 'traffic') return
@@ -94,7 +94,7 @@ export async function serverAction(action,s,groups,refresh) {
 }
 
 export function upgradeButton(s) {
-  if (!s.online || s.monitor_only) return ''
+  if (!s.online || s.monitor_only || s.upgrade_disabled) return ''
   return `<button data-action="agent-upgrade" class="agent-shortcut">${icon('updates')} 升级 Agent</button>`
 }
 

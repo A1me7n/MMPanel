@@ -1,0 +1,50 @@
+.costs { container:costs / inline-size;overflow-wrap:anywhere }
+.cost-tools input { flex:1 1 230px }
+.cost-totals,.cost-list { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr));gap:14px }
+.cost-totals article { display:grid;grid-template-columns:auto 1fr 1fr;gap:16px;padding:14px 16px;border-radius:12px;background:var(--soft) }
+.cost-totals article>div { display:grid;align-content:center;gap:2px }
+.cost-totals b { color:var(--primary) }
+.cost-totals strong { font-size:19px;font-weight:600;letter-spacing:-.4px }
+.cost-schedule { display:grid;grid-template-columns:minmax(300px,.9fr) minmax(0,1fr);gap:28px }
+.cost-month .row { gap:6px }
+.cost-month button,.cost-agenda button,.cost-card button { padding:6px 9px }
+.cost-calendar { display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin-top:12px;text-align:center }
+.cost-calendar button { position:relative;height:34px;padding:0;border:0;color:var(--primary);background:color-mix(in srgb,var(--acc) 12%,transparent) }
+.cost-calendar button:hover:not(:disabled),.cost-calendar button[aria-pressed=true] { color:white;background:#07866c }
+.cost-calendar button:disabled { opacity:1;color:var(--muted);background:transparent;cursor:default }
+.cost-calendar button.is-today { box-shadow:inset 0 0 0 1px var(--primary) }
+.cost-calendar b { position:absolute;top:-2px;right:-2px;font-size:10px;line-height:15px;min-width:15px;padding:0 2px;background:var(--primary);color:var(--surface);border-radius:10px }
+.cost-agenda { min-width:0;border-left:1px solid var(--line);padding-left:24px }
+.cost-agenda ul { list-style:none;padding:0;margin:12px 0 0;max-height:240px;overflow:auto }
+.cost-agenda li { display:flex;align-items:center;gap:12px;padding:10px 0 }
+.cost-agenda li+li { border-top:1px solid var(--line) }
+.cost-agenda time { color:var(--muted);font:13px var(--mono);white-space:nowrap }
+.cost-agenda li>div { flex:1;min-width:0 }
+.cost-agenda li>div>small:last-child,.cost-card header>div>small,.cost-facts small { display:block }
+.cost-agenda li button { max-width:45% }
+.cost-card { display:flex;flex-direction:column;gap:14px }
+.cost-card header>div { min-width:0 }
+.cost-card header a { display:inline;font-size:16px;font-weight:600 }
+.cost-facts { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px 20px }
+.cost-facts small { margin-bottom:3px }
+.cost-card footer { margin-top:auto;border-top:1px solid var(--line);padding-top:12px;font-size:13px }
+.cost-card footer button { margin-left:auto }
+.cost-card footer a .icon { width:14px;height:14px }
+@container costs (max-width:690px) {
+  .cost-schedule { grid-template-columns:minmax(0,1fr);gap:20px }
+  .cost-agenda { padding:16px 0 0;border-left:0;border-top:1px solid var(--line) }
+  .cost-tools select,.cost-tools input { flex:1 1 42% }
+  .cost-tools input { flex-basis:100% }
+  .cost-tools select[data-cur] { flex:1 1 25% }
+  .costs .card { padding:16px }
+  .cost-totals article { gap:12px;padding:12px }
+  .cost-totals strong { font-size:16px }
+}
+@container costs (max-width:340px) {
+  .cost-calendar { gap:3px }
+  .cost-calendar button { height:36px }
+  .cost-calendar b { top:-3px;right:-3px }
+  .cost-tools select { padding:8px }
+  .cost-facts { gap:12px }
+  .cost-agenda li { gap:8px }
+}

@@ -64,6 +64,8 @@ type diagnosticItem struct {
 	Detail string `json:"detail"`
 }
 type nodeCheck struct {
+	TCPMs    *int64           `json:"tcp_ms,omitempty"`
+	ProbeMs  *int64           `json:"probe_ms,omitempty"`
 	ID       int64            `json:"id"`
 	Name     string           `json:"name"`
 	Protocol string           `json:"protocol"`
@@ -149,6 +151,10 @@ func (a *API) hDiagnose(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) diagnoseNodes(parent context.Context, id, wanted int64) (map[string]any, int, string) {
+	return a.diagnoseRevision(parent, id, wanted, "")
+}
+
+func (a *API) diagnoseRevision(parent context.Context, id, wanted int64, stamp string) (map[string]any, int, string) {
 	if !a.diagnostics.start(id) {
 		return nil, 429, "已有体检正在进行，请稍后重试"
 	}
@@ -189,6 +195,12 @@ func (a *API) diagnoseNodes(parent context.Context, id, wanted int64) (map[strin
 			if _, ok := draft[in.ID]; !ok {
 				nodes = append(nodes, in)
 			}
+		}
+	}
+	if stamp != "" {
+		in, exists := byID[wanted]
+		if !exists || !draft[wanted].Enabled || managedLineStamp(in, address) != stamp {
+			return nil, 409, "已部署的线路发生变化，请重新选择"
 		}
 	}
 	if len(nodes) == 0 && wanted != 0 {
@@ -396,6 +408,8 @@ func (a *API) checkNode(ctx context.Context, row *nodeCheck, in store.Inbound, l
 			return
 		}
 		ip = chosen
+		elapsed := time.Since(t0).Milliseconds()
+		row.TCPMs = &elapsed
 		row.add("TCP 连接", "pass", fmt.Sprintf("%s · %d ms", net.JoinHostPort(ip.String(), strconv.Itoa(in.Port)), time.Since(t0).Milliseconds()))
 		if sp.Security == "tls" {
 			leaf, err := probeTLS(ctx, conn, name)
@@ -419,7 +433,11 @@ func (a *API) checkNode(ctx context.Context, row *nodeCheck, in store.Inbound, l
 		row.add("实际连接", "unknown", "请先在域名管理中配置可达的 HTTPS 面板域名")
 		return
 	}
-	state, detail := probeClient(ctx, sp, ip.String(), target)
+	var duration int64
+	state, detail := timedProbeClient(ctx, sp, ip.String(), target, &duration)
+	if state == "pass" {
+		row.ProbeMs = &duration
+	}
 	row.add("实际连接", state, detail)
 }
 

@@ -26,6 +26,19 @@ ref=$(git rev-parse HEAD) && sudo env MMPANEL_REF="$ref" bash ./install.sh
 
 ### 单文件离线包
 
+在 [v0.23.0 发布页](https://github.com/A1me7n/MMPanel/releases/tag/v0.23.0) 下载与 `uname -m` 对应的安装包和 `SHA256SUMS`，放在同一目录。`x86_64` 选 `MMPanel-install-linux-amd64.sh`，`aarch64` 选 `MMPanel-install-linux-arm64.sh`。首次安装前先用安全组限制管理入口，已有主控请先备份数据。
+
+```bash
+case "$(uname -m)" in
+  x86_64) package=MMPanel-install-linux-amd64.sh ;;
+  aarch64|arm64) package=MMPanel-install-linux-arm64.sh ;;
+  *) echo "仅支持 Linux AMD64 和 ARM64" >&2; exit 1 ;;
+esac
+awk -v file="$package" '$2 == file' SHA256SUMS | sha256sum -c - && sudo bash "./$package"
+```
+
+如需自行制作离线包，可按照下方步骤构建。发布页的 `mmpanel-linux-amd64` 和 `mmpanel-linux-arm64` 也用于主控和 Agent 的在线更新。
+
 在可信电脑构建并生成 Linux 离线包。需要 Go 1.26 以上和 Python 3.10 以上。在 Bash 中执行以下命令。
 
 ```bash

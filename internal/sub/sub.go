@@ -142,7 +142,25 @@ func indentBlock(v any, pad string) string {
 
 // ClashTemplate 用用户模板渲染（{{proxies}} / {{proxy-groups}} / {{rules}} / {{name}}）
 func ClashTemplate(entries []Entry, subName, tmpl string) []byte {
+	return ClashStrategy(entries, subName, tmpl, "")
+}
+
+// Explicit policy affects only the standard groups. A custom template
+// omitting {{proxy-groups}} retains complete control of its own routing.
+func ClashStrategy(entries []Entry, subName, tmpl, strategy string) []byte {
 	doc := ClashDoc(entries, subName)
+	if len(entries) > 1 && strategy == "fallback" {
+		groups := doc["proxy-groups"].([]any)
+		auto := groups[1].(map[string]any)
+		names := auto["proxies"].([]string)
+		sel := groups[0].(map[string]any)
+		sel["proxies"] = append([]any{"🛟 故障切换"}, sel["proxies"].([]any)...)
+		doc["proxy-groups"] = append(groups, map[string]any{"name": "🛟 故障切换", "type": "fallback", "url": "https://www.gstatic.com/generate_204", "interval": 300, "proxies": names})
+	}
+	if tmpl == "" {
+		out, _ := yaml.Marshal(doc)
+		return out
+	}
 	out := strings.NewReplacer(
 		"{{proxies}}", indentBlock(doc["proxies"], "  "),
 		"{{proxy-groups}}", indentBlock(doc["proxy-groups"], "  "),
@@ -179,6 +197,10 @@ func V2Ray(entries []Entry) []byte {
 
 // SingBox 生成 sing-box 配置 JSON
 func SingBox(entries []Entry, subName string) []byte {
+	return SingBoxStrategy(entries, subName, "")
+}
+
+func SingBoxStrategy(entries []Entry, subName, strategy string) []byte {
 	var outs []any
 	var endpoints []any
 	var tags []string
@@ -203,7 +225,12 @@ func SingBox(entries []Entry, subName string) []byte {
 	// Keep managed-only feeds compatible with existing outbound consumers.
 	// For a merged feed, allow capable clients to select any exported node
 	// without enabling a listening control API on the client.
-	if imported && len(tags) > 1 {
+	if strategy != "" && len(tags) > 1 {
+		final = "🚀 节点选择"
+		choices := append([]string{"♻️ 自动选择"}, tags...)
+		outs = append(outs, map[string]any{"type": "urltest", "tag": "♻️ 自动选择", "outbounds": tags, "url": "https://www.gstatic.com/generate_204", "interval": "5m"},
+			map[string]any{"type": "selector", "tag": final, "outbounds": choices, "default": choices[0]})
+	} else if imported && len(tags) > 1 {
 		final = "🚀 节点选择"
 		outs = append(outs, map[string]any{"type": "selector", "tag": final, "outbounds": tags, "default": tags[0]})
 	}

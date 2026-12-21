@@ -73,6 +73,7 @@ type VPSReport struct {
 }
 
 type firewallPlan struct {
+	permissionRevision                  string
 	id, nonce, version, address, action string
 	session                             [32]byte
 	expires                             time.Time
@@ -80,6 +81,8 @@ type firewallPlan struct {
 }
 
 func (a *API) registerVPSRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/servers/{id}/vps/permissions", a.auth(a.hAgentPermissions))
+	m.HandleFunc("PUT /api/servers/{id}/vps/permissions", a.auth(a.hAgentPermissions))
 	m.HandleFunc("GET /api/servers/{id}/vps/terminal", a.auth(a.hTerminal))
 	for _, path := range []string{
 		"GET /api/servers/{id}/vps",
@@ -183,6 +186,7 @@ func (a *API) hVPS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c.vpsMu.Unlock()
+	var revision string
 	if r.Method == http.MethodPost {
 		item, _ := a.deployments.LoadOrStore(id, &sync.Mutex{})
 		lock := item.(*sync.Mutex)
@@ -191,14 +195,26 @@ func (a *API) hVPS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer lock.Unlock()
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/terminal"):
-			a.hTerminalTicket(w, r, c)
-			return
-		case strings.HasSuffix(r.URL.Path, "/service"):
-			a.hService(w, r, c)
+		permissions, ok := a.readAgentPermissions(w, id)
+		if !ok {
 			return
 		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/terminal"):
+			if !permissions.Terminal {
+				writeErr(w, 403, "此 VPS 已关闭浏览器终端权限")
+				return
+			}
+			a.hTerminalTicket(w, r, c, permissions.TerminalEpoch)
+			return
+		case strings.HasSuffix(r.URL.Path, "/service"):
+			a.hService(w, r, c, permissions.Service)
+			return
+		case !permissions.Firewall:
+			writeErr(w, 403, "此 VPS 已关闭防火墙写入权限")
+			return
+		}
+		revision = permissions.Revision
 	}
 	p, err := a.serverConfig(id)
 	if err != nil {
@@ -253,6 +269,16 @@ func (a *API) hVPS(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		permissions, ok := a.readAgentPermissions(w, id)
+		if !ok {
+			return
+		}
+		if !permissions.Firewall {
+			info.Lock = "policy"
+		}
+		if !permissions.Service {
+			info.ServiceControl = false
+		}
 		for i, rule := range info.Rules {
 			if info.Lock != "" || info.UFW != "active" || info.Address == "" || !eligible(nodes[i], rule.Action) {
 				info.Rules[i].Action = ""
@@ -260,12 +286,15 @@ func (a *API) hVPS(w http.ResponseWriter, r *http.Request) {
 		}
 		info.Logs = nil
 		info.AgentTerminalUser, info.AgentTerminalRef = c.ops.TerminalUser, c.terminalRef
+		if !permissions.Terminal {
+			info.AgentTerminalUser, info.AgentTerminalRef, info.Terminal = "", "", nil
+		}
 		if info.Terminal.valid() {
 			info.Terminal.Addresses = nil
 		} else {
 			info.Terminal = nil
 		}
-		writeJSON(w, map[string]any{"ok": true, "version": version, "nodes": nodes, "status": info, "truncated": truncated, "secure": vpsScheme(r) != "", "totp": a.totpEnabled()})
+		writeJSON(w, map[string]any{"ok": true, "version": version, "nodes": nodes, "status": info, "permissions": permissions, "truncated": truncated, "secure": vpsScheme(r) != "", "totp": a.totpEnabled()})
 		return
 	}
 	const stale = "预览已过期或部署已改变，请刷新并重新预览"
@@ -297,6 +326,7 @@ func (a *API) hVPS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		plan := &firewallPlan{id: rand.Text(), nonce: info.Nonce, version: version, session: firewallSession(r), expires: time.Now().Add(2 * time.Minute), node: node, address: req.Address, action: req.Action}
+		plan.permissionRevision = revision
 		c.firewallPlan = plan
 		writeJSON(w, map[string]any{"ok": true, "id": plan.id, "node": node, "address": plan.address, "action": plan.action, "totp": a.totpEnabled()})
 		return
@@ -306,7 +336,7 @@ func (a *API) hVPS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plan := c.firewallPlan
-	if plan == nil || req.ID != plan.id || plan.session != firewallSession(r) || time.Now().After(plan.expires) || plan.version != version || !slices.Contains(nodes, plan.node) || !eligible(plan.node, plan.action) {
+	if plan == nil || plan.permissionRevision != revision || req.ID != plan.id || plan.session != firewallSession(r) || time.Now().After(plan.expires) || plan.version != version || !slices.Contains(nodes, plan.node) || !eligible(plan.node, plan.action) {
 		writeErr(w, 409, stale)
 		return
 	}

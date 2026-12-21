@@ -19,15 +19,16 @@ type Store struct {
 }
 
 type Server struct {
-	ID          int64  `json:"id"`
-	Name        string `json:"name"`
-	Address     string `json:"address"`
-	Token       string `json:"token"`
-	Status      string `json:"status"` // online / offline
-	AgentVer    string `json:"agent_version"`
-	XrayRunning bool   `json:"xray_running"`
-	LastSeen    int64  `json:"last_seen"`
-	CreatedAt   int64  `json:"created_at"`
+	UpgradeDisabled bool   `json:"upgrade_disabled,omitempty"`
+	ID              int64  `json:"id"`
+	Name            string `json:"name"`
+	Address         string `json:"address"`
+	Token           string `json:"token"`
+	Status          string `json:"status"` // online / offline
+	AgentVer        string `json:"agent_version"`
+	XrayRunning     bool   `json:"xray_running"`
+	LastSeen        int64  `json:"last_seen"`
+	CreatedAt       int64  `json:"created_at"`
 }
 
 type Inbound struct {
@@ -47,19 +48,23 @@ type Inbound struct {
 }
 
 type Subscription struct {
-	DeployedOnly bool   `json:"deployed_only"`
-	TemplateID   int64  `json:"template_id"`
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	Token        string `json:"token,omitempty"`
-	InboundIDs   string `json:"inbound_ids"` // JSON []
-	ImportIDs    string `json:"import_ids"`  // Always opt in to individual external links.
-	SourceIDs    string `json:"source_ids"`
-	ImportsOnly  bool   `json:"imports_only"`
-	TrafficLimit int64  `json:"traffic_limit"`
-	ExpireAt     int64  `json:"expire_at"`
-	CreatedAt    int64  `json:"created_at"`
-	Used         int64  `json:"used"`
+	Device       *SubDevice `json:"-"`
+	Paused       bool       `json:"paused"`
+	Strategy     string     `json:"strategy"`
+	Alerts       bool       `json:"alerts"`
+	DeployedOnly bool       `json:"deployed_only"`
+	TemplateID   int64      `json:"template_id"`
+	ID           int64      `json:"id"`
+	Name         string     `json:"name"`
+	Token        string     `json:"token,omitempty"`
+	InboundIDs   string     `json:"inbound_ids"` // JSON []
+	ImportIDs    string     `json:"import_ids"`  // Always opt in to individual external links.
+	SourceIDs    string     `json:"source_ids"`
+	ImportsOnly  bool       `json:"imports_only"`
+	TrafficLimit int64      `json:"traffic_limit"`
+	ExpireAt     int64      `json:"expire_at"`
+	CreatedAt    int64      `json:"created_at"`
+	Used         int64      `json:"used"`
 }
 
 const schema = `
@@ -73,6 +78,11 @@ CREATE TABLE IF NOT EXISTS admins (
 CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY,
   admin_id INTEGER NOT NULL,
+  public_id TEXT NOT NULL DEFAULT '',
+  login_at INTEGER NOT NULL DEFAULT 0,
+  active_at INTEGER NOT NULL DEFAULT 0,
+  login_ip TEXT NOT NULL DEFAULT '',
+  device TEXT NOT NULL DEFAULT '',
   expires_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS servers (
@@ -141,6 +151,9 @@ CREATE TABLE IF NOT EXISTS imported_nodes (
 );
 CREATE TABLE IF NOT EXISTS subscriptions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  paused INTEGER NOT NULL DEFAULT 0,
+  strategy TEXT NOT NULL DEFAULT '',
+  alerts INTEGER NOT NULL DEFAULT 0,
   name TEXT NOT NULL,
   token TEXT UNIQUE NOT NULL,
   inbound_ids TEXT NOT NULL DEFAULT '[]',
@@ -246,19 +259,27 @@ func Open(path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db}
-	if _, err := db.Exec(schema + deploymentSchema + fleetSchema + watchSchema); err != nil {
+	if _, err := db.Exec(schema + deploymentSchema + fleetSchema + watchSchema + deliverySchema + lineSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
 	// Build only from the constant identifiers below. In particular old
 	// subscriptions keep their original policy and token after an upgrade.
 	for _, column := range []struct{ table, name, definition string }{
+		{"sessions", "public_id", "TEXT NOT NULL DEFAULT ''"},
+		{"sessions", "login_at", "INTEGER NOT NULL DEFAULT 0"},
+		{"sessions", "active_at", "INTEGER NOT NULL DEFAULT 0"},
+		{"sessions", "login_ip", "TEXT NOT NULL DEFAULT ''"},
+		{"sessions", "device", "TEXT NOT NULL DEFAULT ''"},
 		{"inbounds", "up", "INTEGER NOT NULL DEFAULT 0"},
 		{"inbounds", "down", "INTEGER NOT NULL DEFAULT 0"},
 		{"inbounds", "core", "TEXT NOT NULL DEFAULT 'xray'"},
 		{"users", "cycle_days", "INTEGER NOT NULL DEFAULT 0"},
 		{"users", "last_reset_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"subscriptions", "deployed_only", "INTEGER NOT NULL DEFAULT 0"},
+		{"subscriptions", "paused", "INTEGER NOT NULL DEFAULT 0"},
+		{"subscriptions", "strategy", "TEXT NOT NULL DEFAULT ''"},
+		{"subscriptions", "alerts", "INTEGER NOT NULL DEFAULT 0"},
 		{"subscriptions", "template_id", "INTEGER NOT NULL DEFAULT 0"},
 		{"subscriptions", "import_ids", "TEXT NOT NULL DEFAULT '[]'"},
 		{"subscriptions", "source_ids", "TEXT NOT NULL DEFAULT '[]'"},
@@ -278,7 +299,10 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("migrate %s.%s: %w", column.table, column.name, err)
 		}
 	}
-	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS import_source ON imported_nodes(source_id,source_pos)"); err != nil {
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS import_source ON imported_nodes(source_id,source_pos);
+		UPDATE sessions SET public_id=lower(hex(randomblob(16))) WHERE public_id='';
+		CREATE INDEX IF NOT EXISTS auth_event_history ON security_events(kind,ip,at);
+		CREATE INDEX IF NOT EXISTS sessions_admin ON sessions(admin_id,expires_at)`); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -335,16 +359,7 @@ func (s *Store) VerifyLogin(user, pw string) (VerifiedLogin, bool) {
 var ErrLoginChanged = errors.New("登录凭据已变更，请使用新密码重新登录")
 
 func (s *Store) CreateVerifiedSession(login VerifiedLogin) (string, error) {
-	t := randHex(24)
-	res, err := s.db.Exec(`INSERT INTO sessions(token,admin_id,expires_at)
-		SELECT ?,id,? FROM admins WHERE id=? AND password_hash=?`, t, time.Now().Add(7*24*time.Hour).Unix(), login.id, login.hash)
-	if err != nil {
-		return "", err
-	}
-	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		return "", ErrLoginChanged
-	}
-	return t, nil
+	return s.createSession(login, "", "", false)
 }
 
 func (s *Store) CreateSession(adminID int64) (string, error) {
@@ -360,7 +375,7 @@ func (s *Store) CheckSession(t string) (int64, bool) {
 	if err := s.db.QueryRow("SELECT admin_id,expires_at FROM sessions WHERE token=?", t).Scan(&id, &exp); err != nil {
 		return 0, false
 	}
-	if exp < time.Now().Unix() {
+	if exp <= time.Now().Unix() {
 		return 0, false
 	}
 	return id, true
@@ -370,6 +385,10 @@ func (s *Store) DeleteSession(t string) { _, _ = s.db.Exec("DELETE FROM sessions
 
 // UpdatePassword 修改管理员密码
 func (s *Store) UpdatePassword(adminID int64, oldPw, newPw string) error {
+	return s.UpdatePasswordFrom(adminID, oldPw, newPw, "")
+}
+
+func (s *Store) UpdatePasswordFrom(adminID int64, oldPw, newPw, ip string) error {
 	var hash string
 	if err := s.db.QueryRow("SELECT password_hash FROM admins WHERE id=?", adminID).Scan(&hash); err != nil {
 		return errors.New("账号不存在")
@@ -377,12 +396,12 @@ func (s *Store) UpdatePassword(adminID int64, oldPw, newPw string) error {
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(oldPw)) != nil {
 		return errors.New("原密码不正确")
 	}
-	return s.changePassword(VerifiedLogin{adminID, hash}, []byte(newPw), "")
+	return s.changePassword(VerifiedLogin{adminID, hash}, []byte(newPw), "", ip)
 }
 
 // A local reset additionally requires the confirmed username, a recovery
 // state check and a durable audit record in the same transaction.
-func (s *Store) changePassword(login VerifiedLogin, newPw []byte, resetUser string) error {
+func (s *Store) changePassword(login VerifiedLogin, newPw []byte, resetUser, ip string) error {
 	if len(newPw) < 6 {
 		return errors.New("新密码至少 6 位")
 	}
@@ -413,10 +432,13 @@ func (s *Store) changePassword(login VerifiedLogin, newPw []byte, resetUser stri
 	if _, err = tx.Exec("DELETE FROM sessions WHERE admin_id=?", login.id); err != nil {
 		return err
 	}
+	kind := "password_changed"
 	if resetUser != "" {
-		if _, err := tx.Exec("INSERT INTO security_events(at,ip,kind,username,detail) VALUES(?,?,?,?,?)", time.Now().Unix(), "local", "password_reset_local", resetUser, "已注销该管理员的全部会话"); err != nil {
-			return err
-		}
+		kind = "password_reset_local"
+	}
+	if _, err := tx.Exec(`INSERT INTO security_events(at,ip,kind,username,detail)
+		SELECT ?,?,?,username,'已注销该管理员的全部会话' FROM admins WHERE id=?`, time.Now().Unix(), ip, kind, login.id); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -506,12 +528,16 @@ func (s *Store) DeleteServer(id int64) error {
 	}
 	defer tx.Rollback()
 	for _, query := range []string{
+		"DELETE FROM settings WHERE key='" + agentPolicyPrefix + "' || ?",
+		"DELETE FROM settings WHERE key='server_cost:' || ?",
 		"DELETE FROM monitor_samples WHERE server_id=?",
 		"DELETE FROM fleet_daily WHERE server_id=?",
 		"DELETE FROM fleet_settings WHERE server_id=?",
 		"DELETE FROM watch_incidents WHERE kind='server' AND target=?",
 		"DELETE FROM server_deployments WHERE server_id=?",
 		"DELETE FROM deployment_history WHERE server_id=?",
+		"DELETE FROM deployment_tasks WHERE server_id=?",
+		"DELETE FROM deployment_versions WHERE server_id=?",
 		"DELETE FROM server_meta WHERE server_id=?",
 		"DELETE FROM inbounds WHERE server_id=?",
 		"DELETE FROM servers WHERE id=?",
@@ -528,9 +554,24 @@ func (s *Store) DeleteServer(id int64) error {
 }
 
 func (s *Store) RotateToken(id int64) (string, error) {
+	return s.RotateTokenWithAudit(id, SecurityEvent{})
+}
+
+func (s *Store) RotateTokenWithAudit(id int64, event SecurityEvent) (string, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
 	t := randHex(16)
-	_, err := s.db.Exec("UPDATE servers SET token=? WHERE id=?", t, id)
-	return t, err
+	var changed int64
+	if err = tx.QueryRow("UPDATE servers SET token=? WHERE id=? RETURNING id", t, id).Scan(&changed); err != nil {
+		return "", err
+	}
+	if err = commitWithAudit(tx, event); err != nil {
+		return "", err
+	}
+	return t, nil
 }
 
 func (s *Store) MarkServer(id int64, online bool, agentVer string, xray bool) {
@@ -636,8 +677,38 @@ func (s *Store) DeleteInbound(id int64) error {
 }
 
 func (s *Store) DeleteSub(id int64) error {
-	_, err := s.db.Exec("DELETE FROM subscriptions WHERE id=?", id)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var remaining int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM sub_devices WHERE sub_id=? AND revoked_at=0", id).Scan(&remaining); err != nil {
+		return err
+	}
+	if remaining > 0 {
+		return ErrDeviceConflict
+	}
+	// Retain the device-to-VPS mapping until a successful deployment has
+	// actually removed the credentials, including any still in flight.
+	if err := tx.QueryRow(`SELECT EXISTS(
+		SELECT 1 FROM sub_devices d JOIN (
+		    SELECT snapshot FROM server_deployments
+		    UNION ALL SELECT snapshot FROM deployment_tasks WHERE receipt_id IS NULL
+		) v, json_each(v.snapshot,'$.device_ids') clients, json_each(clients.value) dev
+		WHERE d.sub_id=? AND d.id=dev.value
+	)`, id).Scan(&remaining); err != nil {
+		return err
+	}
+	if remaining > 0 {
+		return ErrDeviceConflict
+	}
+	for _, query := range []string{"DELETE FROM sub_deliveries WHERE sub_id=?", "DELETE FROM sub_devices WHERE sub_id=?", "DELETE FROM subscriptions WHERE id=?"} {
+		if _, err := tx.Exec(query, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) CountAll() (servers, inbounds, subs int) {
@@ -904,12 +975,6 @@ func (s *Store) ListSecurityEvents(limit int) ([]SecurityEvent, error) {
 	return out, nil
 }
 
-func (s *Store) CountRecentLoginFail(ip string, since int64) int {
-	var n int
-	_ = s.db.QueryRow("SELECT COUNT(*) FROM security_events WHERE ip=? AND kind='login_fail' AND at>=?", ip, since).Scan(&n)
-	return n
-}
-
 func (s *Store) BanIP(ip, reason string, ttl int64) {
 	exp := int64(0)
 	if ttl > 0 {
@@ -1051,55 +1116,24 @@ func trafficWindow(days int) (string, string) {
 // the same bytes to individuals and must not be added to network totals.
 func (s *Store) DailyTotals(days int) ([]DailyTotal, error) {
 	start, end := trafficWindow(days)
-	rows, err := s.db.Query(`SELECT date, SUM(up), SUM(down) FROM traffic_daily
-		WHERE inbound != '' AND date BETWEEN ? AND ? GROUP BY date ORDER BY date`, start, end)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []DailyTotal
-	for rows.Next() {
-		var d DailyTotal
-		if err := rows.Scan(&d.Date, &d.Up, &d.Down); err == nil {
-			out = append(out, d)
-		}
-	}
-	return out, nil
+	return dailyTraffic(s.db, start, end, 0)
 }
 
 // TrafficByUser 近 days 天按用户汇总
 func (s *Store) TrafficByUser(days int, limit int) ([]TrafficRank, error) {
 	start, end := trafficWindow(days)
-	rows, err := s.db.Query(`SELECT user, SUM(up), SUM(down) FROM traffic_daily
-		WHERE user != '' AND date BETWEEN ? AND ? GROUP BY user ORDER BY SUM(up)+SUM(down) DESC LIMIT ?`, start, end, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []TrafficRank
-	for rows.Next() {
-		var r TrafficRank
-		if err := rows.Scan(&r.Name, &r.Up, &r.Down); err == nil {
-			out = append(out, r)
-		}
-	}
-	return out, nil
+	return userTraffic(s.db, start, end, 0, limit)
 }
 
 func (s *Store) TrafficByInbound(days int, limit int) ([]TrafficRank, error) {
 	start, end := trafficWindow(days)
-	rows, err := s.db.Query(`SELECT inbound, SUM(up), SUM(down) FROM traffic_daily
-		WHERE inbound != '' AND date BETWEEN ? AND ? GROUP BY inbound ORDER BY SUM(up)+SUM(down) DESC LIMIT ?`, start, end, limit)
+	rows, err := inboundTraffic(s.db, start, end, 0, limit)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []TrafficRank
-	for rows.Next() {
-		var r TrafficRank
-		if err := rows.Scan(&r.Name, &r.Up, &r.Down); err == nil {
-			out = append(out, r)
-		}
+	for _, row := range rows {
+		out = append(out, row.TrafficRank)
 	}
 	return out, nil
 }

@@ -1,4 +1,5 @@
 import { api, esc, formDialog, icon } from './ui.js'
+import { showBackupDownload } from './backup-download.js'
 
 const stateNames = { pending:'将于重启时安装', trying:'正在启动', failed:'新版启动或校验失败，已回退', success:'更新成功', superseded:'已使用更新的基础版本' }
 const post = body => ({method:'POST', body})
@@ -58,7 +59,7 @@ export async function renderUpdates(host) {
       <article class="card stack"><h3>更新记录</h3>
         ${state.result?`<p><span class="tag ${state.result==='success'?'on':''}">${stateNames[state.result]||'请核对状态'}</span>　${esc(when(state.at))}</p>`:'<p class="muted">尚未执行过在线更新。</p>'}
         ${state.backup?`<p class="muted">更新前的数据库快照位于数据目录</p><code>${esc(state.backup)}</code>`:''}
-        <span><a href="/api/backup/download" download>${icon('down')} 下载当前数据库备份</a></span>
+        <span><button type="button" data-backup-download>${icon('down')} 下载当前数据库备份</button></span>
       </article>
       <article class="card stack"><h3>安装前确认</h3>
         <p>安装前会检查文件摘要与 CPU 架构，自动备份数据库。新版未能启动时，主控会尝试回到旧版程序。</p>
@@ -67,6 +68,7 @@ export async function renderUpdates(host) {
     </div>
   </section>`
   const check = host.querySelector('[data-check]')
+  host.querySelector('[data-backup-download]').onclick=showBackupDownload
   const result = host.querySelector('[data-release]')
   const message = host.querySelector('[data-message]')
   const note = (text, fail=false) => {

@@ -148,7 +148,7 @@ func (a *API) hDeployUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "该用户未选择入站")
 		return
 	}
-	n, err := a.deployUserInbounds(u, a.deployServer)
+	n, err := a.deployUserInbounds(u, func(id int64) (string, error) { return a.deployServer(r, id) })
 	if err != nil {
 		message := err.Error()
 		if n > 0 {

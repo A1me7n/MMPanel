@@ -9,15 +9,23 @@ import { renderDomains } from './domains.js'
 import { renderUpdates } from './updates.js'
 import { renderWatches } from './watches.js'
 import { renderAgentOps } from './agent-ops.js'
+import { renderSecurity } from './security-center.js'
+import { renderWorkspace } from './workspace.js'
+import { renderTasks } from './tasks.js'
+import { renderQuality } from './lines.js'
+import { renderCosts } from './costs.js'
+import { renderComponents } from './components.js'
+import { renderFiles } from './files.js'
 import { bindDiagnostics } from './diagnostics.js'
 
 bindDiagnostics(document)
 
 const groups = [
-  ['个人工作台', {monitor:'VPS 总览', watches:'服务监控', inbounds:'节点管理', subs:'我的订阅', traffic:'流量统计'}],
-  ['运维', {maintenance:'运维中心', servers:'服务器管理', agentops:'节点运维', domains:'域名管理', certs:'证书管理', logs:'日志与安全'}],
-  ['配置', {templates:'订阅模板', settings:'系统设置',updates:'在线更新'}],
-  ['高级功能', {users:'用户管理'}],
+  ['概览', {home:'工作台', tasks:'任务中心', maintenance:'运维中心'}],
+  ['节点与订阅', {inbounds:'节点管理', quality:'线路质量', subs:'我的订阅', templates:'订阅模板', traffic:'流量统计'}],
+  ['VPS 管理', {monitor:'VPS 总览', servers:'服务器管理', agentops:'节点运维', components:'组件管理', files:'文件管理', costs:'资产与续费'}],
+  ['网络与监控', {watches:'服务监控', domains:'域名管理', certs:'证书管理'}],
+  ['系统', {security:'安全中心', logs:'日志与安全', settings:'系统设置',updates:'在线更新', users:'用户管理'}],
 ]
 const names = Object.assign({}, ...groups.map(([,items]) => items))
 const ctx = { api, esc, toast, copyText, icon, refresh: () => render() }
@@ -26,12 +34,45 @@ const session = { signedIn:false, watch:null, auto:localStorage.mmRefresh !== 'o
 $('nav').innerHTML = groups.map(([label, entries]) => {
   const links = Object.entries(entries).map(([key,value]) =>
     `<a href="#/${key}" data-key="${key}">${icon(key)}${value}</a>`).join('')
-  return entries.users ? `<details><summary>${label}</summary>${links}</details>` : `<h3>${label}</h3>${links}`
+  const key=Object.keys(entries)[0]
+  return `<details data-group="${key}" ${localStorage['mmGroup-'+key]==='closed'?'':'open'}><summary>${label}</summary>${links}</details>`
 }).join('')
+const navSearch=$('#nav-search')
+function filterNav(){
+  const term=navSearch.value.trim().toLowerCase()
+  const hints={settings:'备份 恢复 R2 通知',servers:'防火墙 终端 SSH',subs:'设备 外部订阅',domains:'Cloudflare Tunnel',agentops:'Agent 升级',tasks:'任务 告警'}
+  let results=0
+  for(const g of document.querySelectorAll('nav details')){
+    let hits=0
+    for(const a of g.querySelectorAll('a')){
+      a.hidden=!(a.textContent+' '+g.querySelector('summary').textContent+' '+a.dataset.key+' '+(hints[a.dataset.key]||'')).toLowerCase().includes(term)
+      if(!a.hidden)hits++
+    }
+    g.hidden=!hits
+    results+=hits
+    g.open=!!term||!!g.querySelector('.active')||localStorage['mmGroup-'+g.dataset.group]!=='closed'
+  }
+  $('#nav-empty').hidden=!!results
+}
+for(const g of document.querySelectorAll('nav details')){
+  g.querySelector('summary').onclick=()=>{if(!navSearch.value)localStorage['mmGroup-'+g.dataset.group]=g.open?'closed':'open'}
+}
+navSearch.oninput=filterNav
+navSearch.onkeydown=e=>{
+  if(e.key==='Escape'){navSearch.value='';filterNav()}
+  if(e.key==='Enter')$('nav a:not([hidden])')?.click()
+}
+document.addEventListener('keydown',e=>{
+  if(session.signedIn&&!$('#modal').open&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){
+    e.preventDefault()
+    if($('#menu').offsetWidth)$('#shell').classList.add('open')
+    navSearch.select()
+  }
+})
 $('#menu').innerHTML = icon('menu')
 $('#menu').onclick = () => $('#shell').classList.toggle('open')
 $('.shade').onclick = () => $('#shell').classList.remove('open')
-$('nav').onclick = e => { if (e.target.closest('a')) $('.shade').onclick() }
+$('.rail').onclick = e => { if (e.target.closest('a')) { $('.shade').onclick();navSearch.value='';filterNav() } }
 $('#password').innerHTML = `<span class="avatar">A</span><span>管理员<small>修改密码</small></span>`
 $('#password').onclick = () => formDialog('修改密码', `
   <label>当前密码<input type="password" name="old" autocomplete="current-password" required></label>
@@ -102,16 +143,20 @@ $('#login-form').onsubmit = async e => {
 async function render() {
   if (!session.signedIn) return
   const [route, id] = location.hash.slice(2).split('/')
-  const view = Object.hasOwn(names, route) ? route : 'monitor'
+  const view = Object.hasOwn(names, route) ? route : 'home'
   const fleet = view === 'monitor' || view === 'servers'
   session.watch = null
   $('#auto').hidden = !fleet
   $('#modal').close()
   document.title = names[view] + ' · MMPanel'
-  if (view === 'users') $('nav details').open = true
+  if(navSearch.value){navSearch.value='';filterNav()}
   document.querySelectorAll('nav a').forEach(a => {
     a.classList.toggle('active', a.dataset.key === view)
-    if (a.dataset.key === view) a.setAttribute('aria-current','page')
+    if (a.dataset.key === view) {
+      a.setAttribute('aria-current','page')
+      a.closest('details').open=true
+      a.scrollIntoView({block:'nearest'})
+    }
     else a.removeAttribute('aria-current')
   })
   const group = groups.find(([,entries]) => Object.hasOwn(entries,view))[0]
@@ -127,6 +172,7 @@ async function render() {
   page.innerHTML = `<h1>${names[view]}</h1><div id="resource">正在读取…</div>`
   const host = page.querySelector('#resource')
   const needs = {
+    home:['servers','deployments','certs','sources','subs'], files:['servers'], components:['servers'],
     agentops:['servers'], watches:['inbounds','subs'],
     inbounds:['servers','certs','inbounds','deployments','imports','sources'], users:['servers','inbounds','users'],
     subs:['servers','inbounds','subs','deployments','templates','imports','sources'],
@@ -152,7 +198,11 @@ async function render() {
       if (key==='certs') data.tlsCertName = response.tls_cert_name || ''
     }))
     if (!page.isConnected) return
-    const renderPage = {watches:renderWatches,agentops:renderAgentOps,updates:renderUpdates,inbounds:renderNodes,subs:renderSubscriptions,maintenance:renderMaintenance,domains:renderDomains}[view]
+    const renderPage = {
+      home:renderWorkspace, quality:renderQuality, costs:renderCosts, tasks:renderTasks, files:renderFiles, components:renderComponents,
+      security:renderSecurity, watches:renderWatches, agentops:renderAgentOps, updates:renderUpdates, inbounds:renderNodes,
+      subs:renderSubscriptions, maintenance:renderMaintenance, domains:renderDomains,
+    }[view]
     if (renderPage) await renderPage(host,data)
     else if (['settings','certs','templates','logs'].includes(view)) await renderOperations(view,host,data)
     else await renderResources(view,host,data)

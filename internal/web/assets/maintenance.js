@@ -1,4 +1,5 @@
 import { esc, icon } from './ui.js'
+import { showBackupDownload } from './backup-download.js'
 import { deploymentBadge, reviewDeployment } from './nodes.js'
 
 const moment = at => new Date(at*1000).toLocaleString('zh-CN',{hour12:false})
@@ -40,7 +41,7 @@ export function renderMaintenance(host,{servers,certs,deployments,sources=[],ref
   host.innerHTML=`<section class="stack care">
     <div class="between">
       <p class="muted">检查最近的部署、服务器状态、证书和订阅源。</p>
-      <div class="row"><a href="#/settings">通知设置 ${icon('next')}</a><a class="care-download" href="/api/backup/download" title="备份含私密凭据，请妥善保管" download>${icon('down')} 下载数据库备份</a></div>
+      <div class="row"><a href="#/settings">通知设置 ${icon('next')}</a><button class="care-download" type="button" data-backup-download>${icon('down')} 下载数据库备份</button></div>
     </div>
     <div class="grid2">
       <article class="card stack">
@@ -73,6 +74,7 @@ export function renderMaintenance(host,{servers,certs,deployments,sources=[],ref
     </article>
   </section>`
   host.onclick=e=>{
+    if(e.target.closest('[data-backup-download]')) return showBackupDownload()
     const btn=e.target.closest('[data-review]')
     if(btn) return reviewDeployment(servers.find(s=>s.id===+btn.dataset.review),refresh)
   }

@@ -18,33 +18,6 @@ import (
 	"mmpanel/internal/store"
 )
 
-// ---------- Webhook 通知 ----------
-
-func (a *API) webhookNotify(text string) {
-	u := a.st.GetSetting("webhook_url")
-	if u == "" {
-		return
-	}
-	payload, _ := json.Marshal(map[string]any{"text": text, "content": text, "msgtype": "text", "message": map[string]any{"text": text}})
-	req, err := http.NewRequest("POST", u, strings.NewReader(string(payload)))
-	if err != nil {
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	cl := &http.Client{Timeout: 10 * time.Second}
-	if resp, err := cl.Do(req); err == nil {
-		_ = resp.Body.Close()
-	}
-}
-
-func (a *API) notify(text string) {
-	c := a.channels()
-	text = c.format(text)
-	c.sendExtra(text)
-	a.tgNotify(text)
-	a.webhookNotify(text)
-}
-
 // ---------- TOTP 2FA ----------
 
 func (a *API) totpEnabled() bool { return a.st.GetSetting("totp_secret") != "" }
@@ -141,7 +114,7 @@ func (a *API) hTOTPEnable(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "验证码不对")
 		return
 	}
-	if err := a.st.SetSettings(map[string]string{"totp_secret": pending, "totp_pending": ""}); err != nil {
+	if err := a.st.SetSettingsWithAudit(map[string]string{"totp_secret": pending, "totp_pending": ""}, requestEvent(r, "totp_enabled", "")); err != nil {
 		writeErr(w, 500, "启用两步验证失败")
 		return
 	}
@@ -162,7 +135,7 @@ func (a *API) hTOTPDisable(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "验证码不对")
 		return
 	}
-	if err := a.st.SetSettings(map[string]string{"totp_secret": "", "totp_pending": ""}); err != nil {
+	if err := a.st.SetSettingsWithAudit(map[string]string{"totp_secret": "", "totp_pending": ""}, requestEvent(r, "totp_disabled", "")); err != nil {
 		writeErr(w, 500, "停用两步验证失败")
 		return
 	}
@@ -213,6 +186,7 @@ func (a *API) hSecurityBans(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) hUnban(w http.ResponseWriter, r *http.Request) {
 	a.st.UnbanIP(r.PathValue("ip"))
+	a.audit(r, "ip_unbanned", "已解除 IP 封禁")
 	writeJSON(w, map[string]any{"ok": true})
 }
 

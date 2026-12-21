@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -60,7 +61,7 @@ type subscriptionLabels map[string]int
 func newSubscriptionLabels() subscriptionLabels {
 	return subscriptionLabels{
 		"DIRECT": 1, "direct": 1, "REJECT": 1, "REJECT-DROP": 1, "PASS": 1, "COMPATIBLE": 1, "GLOBAL": 1,
-		"♻️ 自动选择": 1, "🚀 节点选择": 1, "🐟 漏网之鱼": 1,
+		"♻️ 自动选择": 1, "🚀 节点选择": 1, "🐟 漏网之鱼": 1, "🛟 故障切换": 1,
 	}
 }
 
@@ -122,7 +123,32 @@ func (all subscriptionInputs) counts(selected string, p publication) map[string]
 // The current scope and enabled flag can revoke a node immediately. For an
 // opted-in subscription, only a successful receipt may change its credentials.
 func (a *API) collectSubscription(s *store.Subscription) (subscriptionInputs, error) {
+	p, err := a.collectPublication(s)
+	if err != nil || s.Strategy == "" {
+		return p, err
+	}
+	roles, err := a.st.LineRoles()
+	if err != nil {
+		return p, err
+	}
+	weight := func(c subscriptionCandidate) int {
+		switch roles[lineKey(c.node.Imported, c.node.ID)] {
+		case "main":
+			return -1
+		case "backup":
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(p.candidates, func(a, b subscriptionCandidate) int { return weight(a) - weight(b) })
+	return p, nil
+}
+
+func (a *API) collectPublication(s *store.Subscription) (subscriptionInputs, error) {
 	var p subscriptionInputs
+	if s.Device != nil && (s.ImportsOnly || !s.DeployedOnly) {
+		return p, nil
+	}
 	if s.ImportsOnly {
 		return a.publishImports(p, s)
 	}
@@ -140,6 +166,7 @@ func (a *API) collectSubscription(s *store.Subscription) (subscriptionInputs, er
 	}
 	addresses := map[int64]string{}
 	confirmed := map[int64]store.Inbound{}
+	authorized := map[int64]bool{}
 	for _, in := range all {
 		if len(ids) > 0 && !selected[in.ID] {
 			continue
@@ -163,6 +190,9 @@ func (a *API) collectSubscription(s *store.Subscription) (subscriptionInputs, er
 					for _, x := range d.Inbounds {
 						if x.ServerID == in.ServerID && x.Enabled {
 							confirmed[x.ID] = x
+							if s.Device != nil {
+								authorized[x.ID] = slices.Contains(d.DeviceIDs[x.ID], s.Device.ID) && store.SupportsSubDevice(x)
+							}
 						}
 					}
 				}
@@ -196,7 +226,18 @@ func (a *API) collectSubscription(s *store.Subscription) (subscriptionInputs, er
 			node.Reason = "服务器未填写地址"
 			p.add(node, nil)
 		} else {
-			p.add(node, &sub.Entry{Spec: nodeSpec(effective, addr), Addr: addr, Label: effective.Name})
+			sp := nodeSpec(effective, addr)
+			if s.Device != nil {
+				if !authorized[in.ID] {
+					node.Reason = "该设备尚未部署或节点不支持独立凭据"
+					p.add(node, nil)
+					continue
+				}
+				sp.Clients = nil
+				sp.UUID = s.Device.UUID
+				sp.Password = s.Device.Password
+			}
+			p.add(node, &sub.Entry{Spec: sp, Addr: addr, Label: effective.Name})
 		}
 	}
 	for _, id := range ids {
@@ -204,6 +245,9 @@ func (a *API) collectSubscription(s *store.Subscription) (subscriptionInputs, er
 			p.add(publicationNode{ID: id, Name: fmt.Sprintf("节点 #%d", id), Reason: "已删除"}, nil)
 			delete(selected, id)
 		}
+	}
+	if s.Device != nil {
+		return p, nil
 	}
 	return a.publishImports(p, s)
 }
@@ -232,6 +276,11 @@ func (a *API) publishImports(p subscriptionInputs, s *store.Subscription) (subsc
 	if err != nil {
 		return p, err
 	}
+	return collectImported(p, rows, ids, sources), nil
+}
+
+func collectImported(p subscriptionInputs, rows []store.ImportedNode, ids, sources []int64) subscriptionInputs {
+	decisions := sourceDecisions(rows)
 	byID := map[int64]*store.ImportedNode{}
 	groups := map[int64][]int64{}
 	for i := range rows {
@@ -249,6 +298,7 @@ func (a *API) publishImports(p subscriptionInputs, s *store.Subscription) (subsc
 	}
 	seen := map[int64]bool{}
 	published := map[string]bool{}
+	names := map[sourceLabel]bool{}
 	for _, id := range ids {
 		if seen[id] {
 			continue
@@ -262,8 +312,10 @@ func (a *API) publishImports(p subscriptionInputs, s *store.Subscription) (subsc
 			p.add(node, nil)
 			continue
 		}
-		in, err := sub.ParseImport(x.Link)
+		decision := decisions[id]
+		in := decision.parsed
 		key := in.Fingerprint()
+		label := sourceLabel{x.SourceID, strings.ToLower(x.Name)}
 		node.SourceID = x.SourceID
 		node.Name, node.Protocol, node.Port = x.Name, in.Protocol, in.Port
 		switch {
@@ -271,12 +323,15 @@ func (a *API) publishImports(p subscriptionInputs, s *store.Subscription) (subsc
 			node.Reason = "所属订阅源已停用"
 		case !x.Enabled:
 			node.Reason = "已停用"
-		case err != nil || !sub.ValidImportName(x.Name):
-			node.Reason = "链接或名称无效，请更新"
+		case decision.reason != "":
+			node.Reason = decision.reason
 		case published[key]:
 			node.Reason = "相同连接已发布，自动去重"
+		case x.SourcePolicy != nil && x.SourcePolicy.DedupeName && names[label]:
+			node.Reason = "订阅源内重名，已按规则去重"
 		default:
 			published[key] = true
+			names[label] = true
 			node.Reason = "外部节点"
 			entry := in.Entry(node.Name)
 			p.add(node, &entry)
@@ -284,5 +339,5 @@ func (a *API) publishImports(p subscriptionInputs, s *store.Subscription) (subsc
 		}
 		p.add(node, nil)
 	}
-	return p, nil
+	return p
 }

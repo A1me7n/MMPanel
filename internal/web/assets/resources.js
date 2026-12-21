@@ -159,37 +159,50 @@ function userTable(root, ctx) {
   renderList()
 }
 
-async function traffic(root, { api, esc }) {
+async function traffic(root, { api, esc, id }) {
   root.innerHTML = `
     <div class="card stack">
       <div class="row"><h3>每日入站流量</h3>
         <select aria-label="统计周期">
-          <option value="7">近 7 天</option><option value="30" selected>近 30 天</option><option value="90">近 90 天</option>
+          <option value="7">近 7 天</option><option value="30" selected>近 30 天</option><option value="90">近 90 天</option><option value="365">近 365 天</option>
         </select>
+        <select aria-label="按服务器筛选" data-traffic-server><option value="">全部服务器</option></select>
       </div>
       <div class="row" data-summary></div>
+      <p class="muted">图表和服务器汇总只计算入站流量，用户排行不重复计入。主机网卡流量和每 GiB 成本见<a href="#/costs">VPS 资产</a>。</p>
       <div class="ops-chart" data-chart></div>
       <div class="muted" data-focus aria-live="polite"></div>
     </div>
+    <div data-groups></div>
     <div class="grid2" data-rank></div>`
   const period = root.querySelector('select')
+  const server = root.querySelector('[data-traffic-server]')
   const focus = root.querySelector('[data-focus]')
   const chart = root.querySelector('[data-chart]')
-  function ranking(title, list) {
+  function ranking(title, list, names, groups=false) {
     return `<div class="card stack">
-      <h3>${title}排行</h3>
+      <h3>${title}${groups?'汇总':'排行'}</h3>
       <div class="table-wrap"><table>
         <thead><tr><th>${title}</th><th>上行</th><th>下行</th><th>合计</th></tr></thead>
-        <tbody>${(list || []).map(item => `<tr><td>${esc(item.name)}</td><td>${bytes(item.up)}</td>
+        <tbody>${(list || []).map(item => `<tr><td>${groups?
+          `<button data-drill="${item.server_id}">${esc(names.get(item.server_id))}</button>`:
+          esc(item.name)+(item.server_id?`<br><small>${esc(names.get(item.server_id))}</small>`:'')}</td><td>${bytes(item.up)}</td>
           <td>${bytes(item.down)}</td><td>${bytes(item.up + item.down)}</td></tr>`).join('')
           || '<tr><td colspan="4" class="muted">暂无记录</td></tr>'}</tbody>
       </table></div>
     </div>`
   }
-  async function update() {
+  let request = 0
+  async function update(initial='') {
+    const seq = ++request
     const days = period.value
-    const { totals, users, inbounds } = await api('/api/traffic/daily?days=' + days)
-    if (days !== period.value) return
+    const selected = initial || server.value
+    const { totals, users, inbounds, servers=[] } = await api('/api/traffic/daily?days=' + days+(selected?'&server_id='+selected:''))
+    if (seq!==request) return
+    const names=new Map((servers||[]).map(s=>[s.server_id,s.name+' #'+s.server_id]))
+    if (selected && !names.has(Number(selected))) names.set(Number(selected),'服务器 #'+selected)
+    server.innerHTML='<option value="">全部服务器</option>'+[...names].map(([key,name])=>`<option value="${key}">${esc(name)}</option>`).join('')
+    server.value=selected
     const rows = totals || []
     const up = rows.reduce((sum, row) => sum + row.up, 0)
     const down = rows.reduce((sum, row) => sum + row.down, 0)
@@ -208,10 +221,20 @@ async function traffic(root, { api, esc }) {
       focus.textContent = event.target.title || range
     }
     chart.onfocusout = chart.onmouseleave = () => { focus.textContent = range }
-    root.querySelector('[data-rank]').innerHTML = ranking('用户', users) + ranking('入站', inbounds)
+    const groups=root.querySelector('[data-groups]')
+    groups.hidden=!!selected
+    groups.innerHTML=selected?'':ranking('服务器',servers,names,true)
+    groups.onclick=e=>{
+      const key=e.target.closest('[data-drill]')?.dataset.drill
+      if (!key) return
+      server.value=key
+      server.focus()
+      update()
+    }
+    root.querySelector('[data-rank]').innerHTML = ranking('用户',users,names) + ranking('入站',inbounds,names)
   }
-  period.onchange = update
-  await update()
+  period.onchange = server.onchange = ()=>update()
+  await update(id>0?String(id):'')
 }
 
 export async function renderResources(view, host, ctx) {

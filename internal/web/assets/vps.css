@@ -24,6 +24,13 @@
 .vps-node>small {justify-self:center}
 .vps-note p {margin-top:7px}
 .vps-admin .mono {font-size:12px}
+.vps-permission-list {display:grid;gap:8px}
+.vps-permission-list label {background:var(--soft);padding:12px;border:1px solid var(--line);border-radius:10px;cursor:pointer}
+.vps-permission-list label:has(:checked) {border-color:color-mix(in srgb,var(--primary) 40%,var(--line))}
+.vps-permission-list input {width:17px;height:17px;flex-shrink:0;margin:0 6px 0 0}
+.vps-permission-list strong,.vps-permission-list small {display:block}
+.vps-permission-list small {margin-top:4px;line-height:1.5}
+.vps-permissions button:disabled {cursor:not-allowed}
 @media(max-width:500px) {
   #modal:has(.vps-admin) {padding:16px}
   .vps-connect .row {width:100%;gap:6px}

@@ -198,6 +198,10 @@ func (a *API) saveSubscription(w http.ResponseWriter, r *http.Request, s *store.
 
 func (a *API) hDeleteSub(w http.ResponseWriter, r *http.Request) {
 	if err := a.st.DeleteSub(idParam(r)); err != nil {
+		if err == store.ErrDeviceConflict {
+			writeErr(w, 409, "请先在设备与记录中撤销专属链接，再复核部署涉及的 VPS")
+			return
+		}
 		writeErr(w, 500, "删除订阅失败")
 		return
 	}
@@ -206,7 +210,8 @@ func (a *API) hDeleteSub(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) hRotateSub(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	s, err := a.st.RotateSub(idParam(r))
+	event := requestEvent(r, "subscription_rotated", fmt.Sprintf("订阅 %d", idParam(r)))
+	s, err := a.st.RotateSubWithAudit(idParam(r), event)
 	if err != nil {
 		writeErr(w, 500, "轮换订阅链接失败")
 		return
@@ -345,6 +350,19 @@ func (a *API) hSubShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	link := base + "/sub/" + url.PathEscape(s.Token)
+	if r.URL.Query().Has("device") {
+		device, err := strconv.ParseInt(r.URL.Query().Get("device"), 10, 64)
+		if err != nil || device < 1 || vpsScheme(r) == "" {
+			writeErr(w, 400, "请在 HTTPS 或本机核对设备编号")
+			return
+		}
+		token, err := a.st.SubDeviceToken(s.ID, device)
+		if err != nil || token == "" {
+			writeErr(w, 404, "设备不存在或已撤销")
+			return
+		}
+		link = base + "/sub/" + url.PathEscape(token)
+	}
 	if f := strings.ToLower(r.URL.Query().Get("format")); f != "" && f != "auto" {
 		if !validSubFormat(f) {
 			writeErr(w, 400, "订阅格式无效")
@@ -392,35 +410,52 @@ func sniffFormat(r *http.Request) string {
 }
 
 func (a *API) renderSub(entries []sub.Entry, name, format string, templateID int64) ([]byte, string) {
+	return a.renderWithStrategy(entries, name, format, templateID, "")
+}
+
+func (a *API) renderWithStrategy(entries []sub.Entry, name, format string, templateID int64, strategy string) ([]byte, string) {
 	switch format {
+	case "singbox", "sing-box":
+		return sub.SingBoxStrategy(entries, name, strategy), "application/json; charset=utf-8"
 	case "clash", "mihomo", "clash-meta", "stash", "yaml":
 		if templateID == 0 {
 			templateID, _ = strconv.ParseInt(a.st.GetSetting("clash_template_id"), 10, 64)
 		}
 		if templateID > 0 {
 			if t, err := a.st.GetTemplate(templateID); err == nil && t != nil {
-				return sub.ClashTemplate(entries, name, t.Content), "text/yaml; charset=utf-8"
+				return sub.ClashStrategy(entries, name, t.Content, strategy), "text/yaml; charset=utf-8"
 			}
+		}
+		if strategy != "" {
+			return sub.ClashStrategy(entries, name, "", strategy), "text/yaml; charset=utf-8"
 		}
 	}
 	return sub.Render(entries, name, format)
 }
 
 func (a *API) writeSub(w http.ResponseWriter, format string, entries []sub.Entry, name string, used, limit, expire, templateID int64) {
+	body, ct := a.renderSub(entries, name, format, templateID)
+	writeSubscriptionHeaders(w, ct, used, limit, expire)
+	_, _ = w.Write(body)
+}
+
+func writeSubscriptionHeaders(w http.ResponseWriter, ct string, used, limit, expire int64) {
 	upd := ""
 	if expire > 0 {
 		upd = fmt.Sprintf("; expire=%d", expire)
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Subscription-Userinfo", fmt.Sprintf("upload=0; download=%d; total=%d%s", used, limit, upd))
-	body, ct := a.renderSub(entries, name, format, templateID)
 	w.Header().Set("Content-Type", ct)
-	_, _ = w.Write(body)
 }
 
 func (a *API) hSub(w http.ResponseWriter, r *http.Request) {
-	s := readPublicSub(a, w, r, r.PathValue("token"), subTokenSyntax, a.st.SubByToken)
+	s := readPublicSub(a, w, r, r.PathValue("token"), subTokenSyntax, a.lookupDelivery)
 	if s == nil {
+		return
+	}
+	if s.Paused {
+		http.Error(w, "subscription paused", 403)
 		return
 	}
 	if s.ExpireAt > 0 && time.Now().Unix() > s.ExpireAt {
@@ -441,11 +476,11 @@ func (a *API) hSub(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "quota exceeded", 403)
 		return
 	}
-	if p.noCompatibleEntries(s, format) {
+	if p.noCompatibleEntries(s, format) || s.Device != nil && len(p.Entries) == 0 {
 		http.Error(w, "no compatible nodes for this format; try ?format=v2ray", http.StatusUnprocessableEntity)
 		return
 	}
-	a.writeSub(w, format, p.Entries, s.Name, p.Used, s.TrafficLimit, s.ExpireAt, s.TemplateID)
+	a.deliverSub(w, r, s, format, p)
 }
 
 // Do not replace a client's working list with a direct-only configuration
@@ -478,7 +513,7 @@ func (a *API) hPreviewSub(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("nodes_only") == "1" {
 		resp["formats"] = all.counts(format, p)
 	} else if !p.noCompatibleEntries(s, format) {
-		content, _ := a.renderSub(p.Entries, s.Name, format, s.TemplateID)
+		content, _ := a.renderWithStrategy(p.Entries, s.Name, format, s.TemplateID, s.Strategy)
 		resp["content"] = string(content)
 	}
 	writeJSON(w, resp)

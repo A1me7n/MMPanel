@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 )
 
@@ -13,15 +14,17 @@ type ImportedNode struct {
 	Name          string
 	Link          string `json:"-"`
 	Enabled       bool
+	SourcePolicy  *SourcePolicy `json:"-"`
 }
 
 var ErrDuplicateImport = errors.New("duplicate import")
 
-const importSelect = `SELECT n.id,n.name,n.link,n.enabled,n.source_id,coalesce(s.name,''),n.source_id=0 OR coalesce(s.enabled,0)
-	FROM imported_nodes n LEFT JOIN subscription_sources s ON n.source_id=s.id`
+const importNodeColumns = `SELECT n.id,n.name,n.link,n.enabled,n.source_id,coalesce(s.name,''),n.source_id=0 OR coalesce(s.enabled,0)`
+const importFrom = ` FROM imported_nodes n LEFT JOIN subscription_sources s ON n.source_id=s.id`
+const importSelect = importNodeColumns + importFrom
 
 func (s *Store) ListImports() ([]ImportedNode, error) {
-	return s.readImports(" ORDER BY n.source_id,n.source_pos,n.id DESC")
+	return s.readImports(false, " ORDER BY n.source_id,n.source_pos,n.id DESC")
 }
 
 // Fetch a single consistent snapshot even when an upstream refresh commits
@@ -33,26 +36,49 @@ func (s *Store) SelectedImports(importIDs, sourceIDs string) ([]ImportedNode, er
 	if sourceIDs == "" {
 		sourceIDs = "[]"
 	}
-	return s.readImports(` WHERE n.id IN (SELECT value FROM json_each(?))
+	return s.readImports(true, ` WHERE n.id IN (SELECT value FROM json_each(?))
 		OR n.source_id IN (SELECT value FROM json_each(?) WHERE value>0)
 		ORDER BY n.source_id,n.source_pos,n.id`, importIDs, sourceIDs)
 }
 
 func (s *Store) SourceImports(id int64) ([]ImportedNode, error) {
-	return s.readImports(" WHERE n.source_id=? ORDER BY n.source_pos,n.id", id)
+	return s.readImports(false, " WHERE n.source_id=? ORDER BY n.source_pos,n.id", id)
 }
 
-func (s *Store) readImports(where string, args ...any) ([]ImportedNode, error) {
-	rows, err := s.db.Query(importSelect+where, args...)
+func (s *Store) readImports(publish bool, where string, args ...any) ([]ImportedNode, error) {
+	query := importSelect
+	if publish {
+		// Read the policy and links together. A concurrent source edit cannot
+		// mix a permissive old rule with a new provider's nodes.
+		query = importNodeColumns + `,coalesce(json_extract(m.value,'$.policy'),'{}')` +
+			importFrom + ` LEFT JOIN settings m ON m.key='source_meta:'||s.id`
+	}
+	rows, err := s.db.Query(query+where, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []ImportedNode
+	policies := map[int64]*SourcePolicy{}
 	for rows.Next() {
 		var x ImportedNode
-		if err := rows.Scan(&x.ID, &x.Name, &x.Link, &x.Enabled, &x.SourceID, &x.SourceName, &x.SourceEnabled); err != nil {
+		var policy string
+		dest := []any{&x.ID, &x.Name, &x.Link, &x.Enabled, &x.SourceID, &x.SourceName, &x.SourceEnabled}
+		if publish {
+			dest = append(dest, &policy)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
+		}
+		if publish && x.SourceID > 0 && policy != "{}" {
+			if policies[x.SourceID] == nil {
+				p := new(SourcePolicy)
+				if err := json.Unmarshal([]byte(policy), p); err != nil {
+					return nil, err
+				}
+				policies[x.SourceID] = p
+			}
+			x.SourcePolicy = policies[x.SourceID]
 		}
 		out = append(out, x)
 	}

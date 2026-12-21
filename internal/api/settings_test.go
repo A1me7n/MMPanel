@@ -65,7 +65,7 @@ func TestTwoFactorLogin(t *testing.T) {
 	}
 	c.session = login.Result().Cookies()[0]
 	events, err := c.app.st.ListSecurityEvents(10)
-	if err != nil || len(events) != 3 || events[0].Kind != "login_ok" || events[1].Kind != "login_fail" || events[2].Kind != "login_ok" {
+	if err != nil || len(events) != 4 || events[0].Kind != "login_ok" || events[1].Kind != "login_fail" || events[2].Kind != "totp_enabled" || events[3].Kind != "login_ok" {
 		t.Fatalf("unexpected events: %+v (%v)", events, err)
 	}
 	c.request("POST", "/api/2fa/disable", map[string]string{"code": currentCode()}, 200)

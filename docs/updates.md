@@ -1,6 +1,6 @@
 # 主控在线更新
 
-进入「配置 → 在线更新」。面板显示运行中的版本、系统架构和上次更新结果。检查和安装均需手动触发。升级主控不会批量替换 Agent 或重启节点内核。
+进入「系统 → 在线更新」（旧版为「配置 → 在线更新」）。面板显示运行中的版本、系统架构和上次更新结果。检查和安装均需手动触发。升级主控不会批量替换 Agent 或重启节点内核。
 
 ## 检查和安装公开版本
 
@@ -28,11 +28,11 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18089:127.0.0.1:12889 用户@主
 0.15.0 至 0.17.0 的网页仍会要求令牌。0.17.1 已能匿名更新，若只能通过公网 HTTP 访问，网页会限制安装。使用标准安装脚本部署的主控，可先下载数据库备份、确认没有待恢复计划并保留 SSH，然后在主控机的新目录执行一次以下命令。安装脚本保留原端口和数据目录，运行中的主控会重启。
 
 ```bash
-git clone --depth 1 --branch v0.21.1 https://github.com/A1me7n/MMPanel.git MMPanel-0.21.1 &&
-  cd MMPanel-0.21.1 && sudo bash ./install.sh
+git clone --depth 1 --branch v0.23.0 https://github.com/A1me7n/MMPanel.git MMPanel-0.23.0 &&
+  cd MMPanel-0.23.0 && sudo bash ./install.sh
 ```
 
-登录后核对版本为 0.21.1。原先使用 `0.0.0.0:12889` 的 HTTP 主控，可在核对证书指纹后用同一端口的临时 HTTPS 进入 [Tunnel 向导](tunnel.md)。也可以使用发布页的 [Linux 程序和对应摘要](https://github.com/A1me7n/MMPanel/releases/tag/v0.21.1)，按[二进制升级步骤](install.md#已有-linux-二进制)安装。容器和自定义部署请按原方式更新。
+登录后核对版本为 0.23.0。原先使用 `0.0.0.0:12889` 的 HTTP 主控，可在核对证书指纹后用同一端口的临时 HTTPS 进入 [Tunnel 向导](tunnel.md)。也可以使用发布页的 [Linux 安装包和对应摘要](https://github.com/A1me7n/MMPanel/releases/tag/v0.23.0)，按[单文件离线包步骤](install.md#单文件离线包)安装。容器和自定义部署请按原方式更新。
 
 ## 启用安装
 
@@ -56,6 +56,6 @@ Restart=on-failure
 
 ## 发布新版本
 
-维护者先更新 `internal/api/version.go` 的版本号，测试并从同一提交构建 Linux 二进制文件。使用 `v主版本.次版本.修订号` 创建 GitHub 正式 Release，为两个架构分别上传 `mmpanel-linux-amd64` 和 `mmpanel-linux-arm64`。需要 GitHub 提供的 SHA256 摘要，单个程序上限 96 MiB。主控只检查最新正式版，拒绝草稿、预发布、同版本重装和降级。不要覆盖同版本的文件。
+维护者先更新 `internal/api/version.go` 的版本号，测试并从同一提交构建 Linux 二进制文件。使用 `v主版本.次版本.修订号` 创建 GitHub Release 草稿，分别上传 `mmpanel-linux-amd64` 和 `mmpanel-linux-arm64`，以及用这两个程序制作的[离线安装包](install.md#单文件离线包)和 `SHA256SUMS`，核对附件后发布正式版。需要 GitHub 提供的 SHA256 摘要，单个程序上限 96 MiB。主控只检查最新正式版，拒绝草稿、预发布、同版本重装和降级。不要覆盖同版本的文件。
 
 在非 root Linux 临时环境可以用 `python3 tests/update-lab.py 旧版路径 旧版本号 新版路径 新版本号` 测试启动器、试运行和损坏回退。两个程序都要支持在线更新，版本号不带 v。

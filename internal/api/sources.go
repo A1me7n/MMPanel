@@ -33,11 +33,12 @@ type sourceRuntime struct {
 }
 
 type sourcePreview struct {
-	Host     string         `json:"host"`
-	Count    int            `json:"count"`
-	Skipped  int            `json:"skipped"`
-	Nodes    []sub.Imported `json:"nodes"`
-	Checksum string         `json:"checksum"`
+	Usage    *store.SourceUsage `json:"usage,omitempty"`
+	Host     string             `json:"host"`
+	Count    int                `json:"count"`
+	Skipped  int                `json:"skipped"`
+	Nodes    []sub.Imported     `json:"nodes"`
+	Checksum string             `json:"checksum"`
 	address  [32]byte
 	expires  time.Time
 }
@@ -49,12 +50,16 @@ type sourceSummary struct {
 }
 
 type sourceRequest struct {
-	Name     *string `json:"name"`
-	URL      string  `json:"url"`
-	Checksum string  `json:"checksum"`
-	Interval *int    `json:"interval_hours"`
-	Enabled  *bool   `json:"enabled"`
-	Confirm  bool    `json:"confirm"`
+	Policy   *store.SourcePolicy `json:"policy"`
+	Alerts   *store.SourceAlerts `json:"alerts"`
+	Revision string              `json:"revision"`
+	Version  string              `json:"version"`
+	Name     *string             `json:"name"`
+	URL      string              `json:"url"`
+	Checksum string              `json:"checksum"`
+	Interval *int                `json:"interval_hours"`
+	Enabled  *bool               `json:"enabled"`
+	Confirm  bool                `json:"confirm"`
 }
 
 func (a *API) registerSourceRoutes(m *http.ServeMux) {
@@ -63,6 +68,9 @@ func (a *API) registerSourceRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/sources", a.auth(a.hSaveSource))
 	m.HandleFunc("PUT /api/sources/{id}", a.auth(a.hSaveSource))
 	m.HandleFunc("POST /api/sources/{id}/refresh", a.auth(a.hRefreshSource))
+	m.HandleFunc("POST /api/sources/{id}/rules-preview", a.auth(a.hPreviewSourceRules))
+	m.HandleFunc("GET /api/sources/{id}/history", a.auth(a.hSourceHistory))
+	m.HandleFunc("POST /api/sources/{id}/restore", a.auth(a.hRestoreSource))
 	m.HandleFunc("DELETE /api/sources/{id}", a.auth(a.hDeleteSource))
 }
 
@@ -158,7 +166,14 @@ func (a *API) fetchPreview(ctx context.Context, raw string) (sourcePreview, erro
 	}
 	fetch := a.sources.fetch
 	if fetch == nil {
-		fetch = fetchSource
+		fetch = func(ctx context.Context, raw string) ([]sub.Imported, int, error) {
+			var usage store.SourceUsage
+			nodes, skipped, err := fetchSource(ctx, raw, &usage)
+			if usage.CollectedAt > 0 {
+				p.Usage = &usage
+			}
+			return nodes, skipped, err
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -290,6 +305,31 @@ func (a *API) hSaveSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer a.sources.end(x.ID)
+	if req.Policy != nil {
+		if req.Revision != "" && req.Revision != x.Revision {
+			writeErr(w, 409, "节点已变化，请重新预览发布规则")
+			return
+		}
+		if err := normalizeSourcePolicy(req.Policy); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		x.Policy = *req.Policy
+	}
+	if req.Alerts != nil {
+		alerts := *req.Alerts
+		if alerts.ExpireDays < 0 || alerts.ExpireDays > 365 || alerts.UsedPercent < 0 || alerts.UsedPercent > 100 {
+			writeErr(w, 400, "到期提醒需为 0 至 365 天，用量提醒需为 0 至 100%")
+			return
+		}
+		x.Alerts = alerts
+		if alerts.ExpireDays == 0 {
+			x.Notified.Expiry, x.Notified.Expired = 0, false
+		}
+		if alerts.UsedPercent == 0 {
+			x.Notified.Quota, x.Notified.Exhausted = false, false
+		}
+	}
 	if req.Name != nil {
 		x.Name = strings.TrimSpace(*req.Name)
 	}

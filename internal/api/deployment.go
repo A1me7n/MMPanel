@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -20,10 +21,13 @@ import (
 // A plan is never serialized to the browser or database. Only a successful
 // result may advance snapshot; extra clients and certificate keys stay here.
 type deploymentPlan struct {
+	draftHash  string
 	serverID   int64
 	snapshot   store.Deployment
 	applied    *store.Deployment
 	history    []store.DeploymentReceipt
+	task       *store.DeploymentTask
+	versions   []store.DeploymentVersion
 	config     map[string]any
 	singbox    map[string]any
 	wireguard  map[string]string
@@ -36,7 +40,7 @@ type deploymentPlan struct {
 
 func listenerNetworks(protocol string) []string {
 	switch protocol {
-	case "tuic", "hysteria2", "wireguard":
+	case "tuic", "hysteria", "hysteria2", "wireguard":
 		return []string{"UDP"}
 	case "socks", "shadowsocks":
 		return []string{"TCP", "UDP"}
@@ -75,12 +79,15 @@ func portConflict(inbounds []store.Inbound) string {
 }
 
 func newDeploymentPlan(id int64, inputs *store.DeploymentInputs) *deploymentPlan {
+	draftHash := revision(inputs.Address, inputs.Inbounds)
 	return &deploymentPlan{
-		serverID: id, applied: inputs.Applied, history: inputs.History,
+		draftHash: draftHash,
+		serverID:  id, applied: inputs.Applied, history: inputs.History,
+		task: inputs.Task, versions: inputs.Versions,
 		snapshot: store.Deployment{
 			Address: inputs.Address, Inbounds: []store.Inbound{}, Fingerprints: map[int64]string{},
 			// Include legacy inline clients in the comparison without persisting them.
-			SourceHash: revision(inputs.Address, inputs.Inbounds),
+			SourceHash: draftHash,
 		},
 		wireguard: map[string]string{}, certsAdded: map[string]bool{},
 	}
@@ -207,6 +214,8 @@ func compareNode(old, next store.Inbound, kind string, addressChanged bool) depl
 }
 
 type deploymentState struct {
+	Task           *store.DeploymentTask     `json:"task,omitempty"`
+	Versions       []store.DeploymentVersion `json:"versions,omitempty"`
 	ServerID       int64                     `json:"server_id"`
 	EnabledCount   int                       `json:"enabled_count"`
 	AppliedCount   int                       `json:"applied_count"`
@@ -227,6 +236,7 @@ func (a *API) deploymentState(p *deploymentPlan) deploymentState {
 	state := deploymentState{
 		ServerID: p.serverID, EnabledCount: len(d.Inbounds), DraftVersion: d.Version, Status: "unverified",
 		Changes: []deploymentChange{}, History: p.history, Warning: p.warning,
+		Task: p.task, Versions: p.versions,
 	}
 	previous := make(map[int64]store.Inbound)
 	if prev != nil {
@@ -263,6 +273,9 @@ func (a *API) deploymentState(p *deploymentPlan) deploymentState {
 	}
 	if len(p.history) > 0 && !p.history[0].OK {
 		state.Status, state.Error = "failed", p.failureDetail(p.history[0])
+	}
+	if p.task != nil {
+		state.Status, state.Error, state.Blocked = "unconfirmed", "", true
 	}
 	if item, ok := a.deployments.Load(p.serverID); ok {
 		lock := item.(*sync.Mutex)
@@ -302,7 +315,7 @@ func writeDeploymentError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		writeErr(w, 404, "服务器不存在")
-	case errors.Is(err, errDraftChanged):
+	case errors.Is(err, errDraftChanged), errors.Is(err, errDeploymentPending), errors.Is(err, store.ErrDeploymentChanged):
 		writeErr(w, 409, err.Error())
 	default:
 		writeErr(w, 500, err.Error())
@@ -315,20 +328,44 @@ func (a *API) respondDeploy(w http.ResponseWriter, r *http.Request, serverID int
 		writeDeploymentError(w, errDraftChanged)
 		return
 	}
-	message, version, err := a.deployVersion(serverID, query.Get("version"), false)
+	taskID := deploymentPrefix + rand.Text()
+	message, version, err := a.runDeployment(r, serverID, query.Get("version"), false, taskID)
 	if err != nil {
 		writeDeploymentError(w, err)
 		return
 	}
-	writeJSON(w, map[string]any{"ok": true, "message": message, "version": version})
+	writeJSON(w, map[string]any{"ok": true, "message": message, "version": version, "task_id": taskID})
 }
 
 func (a *API) redeployApplied(serverID int64) (string, error) {
-	message, _, err := a.deployVersion(serverID, "", true)
+	message, _, err := a.deployVersion(nil, serverID, "", true)
 	return message, err
 }
 
-func (a *API) deployVersion(serverID int64, expected string, automatic bool) (string, string, error) {
+func (a *API) deployVersion(r *http.Request, serverID int64, expected string, automatic bool) (msg, version string, resultErr error) {
+	return a.runDeployment(r, serverID, expected, automatic, deploymentPrefix+rand.Text())
+}
+
+func (a *API) runDeployment(r *http.Request, serverID int64, expected string, automatic bool, taskID string) (msg, version string, resultErr error) {
+	ip, actor := "local", "系统任务"
+	if r != nil {
+		ip = clientIP(r)
+		actor, _ = r.Context().Value(actorKey{}).(string)
+		if r.URL.Path == "/mcp" {
+			actor = "MCP"
+		}
+	}
+	detail := fmt.Sprintf("VPS %d · %s", serverID, taskID)
+	a.st.AddSecurityEvent(ip, "deploy_requested", actor, detail)
+	defer func() {
+		kind := "deploy_verified"
+		if errors.Is(resultErr, errDeploymentPending) {
+			kind = "deploy_unconfirmed"
+		} else if resultErr != nil {
+			kind = "deploy_failed"
+		}
+		a.st.AddSecurityEvent(ip, kind, actor, detail)
+	}()
 	item, _ := a.deployments.LoadOrStore(serverID, &sync.Mutex{})
 	lock := item.(*sync.Mutex)
 	lock.Lock()
@@ -339,6 +376,9 @@ func (a *API) deployVersion(serverID int64, expected string, automatic bool) (st
 		return "", "", err
 	}
 	d := &p.snapshot
+	if p.task != nil {
+		return "", "", fmt.Errorf("%w · %s", errDeploymentPending, p.task.ID)
+	}
 	if expected != "" && d.Version != expected {
 		return "", "", errDraftChanged
 	}
@@ -348,8 +388,25 @@ func (a *API) deployVersion(serverID int64, expected string, automatic bool) (st
 		(len(p.history) > 0 && !p.history[0].OK)) {
 		return "", "", errors.New("未自动部署，请在面板核对服务器草稿和上次部署结果")
 	}
-	message, err := p.send(a.hub.Get(serverID))
-	receipt := store.DeploymentReceipt{At: time.Now().Unix(), Version: d.Version, OK: err == nil}
+	c := a.hub.Get(serverID)
+	err = p.checkBeforeSend(c)
+	receipt := store.DeploymentReceipt{Version: d.Version}
+	if err == nil {
+		if a.hub.Get(serverID) != c || (r != nil && r.Context().Err() != nil) {
+			return "", "", errors.New("连接已变化，请重新复核")
+		}
+		task := store.DeploymentTask{ID: taskID, Version: d.Version, StartedAt: time.Now().Unix()}
+		if err := a.st.StartDeployment(serverID, task, d); err != nil {
+			return "", "", errors.New("无法保存部署任务，已取消下发")
+		}
+		receipt.TaskID = task.ID
+		res, sendErr := c.apply(msgOut{Type: "apply", ID: task.ID, Version: task.Version, Config: p.config, SingBox: p.singbox, WireGuard: p.wireguard, Ext: p.external, Files: p.files}, 60*time.Second)
+		if sendErr != nil || res.Type != "result" || (c.canPreflight && res.Version != task.Version) {
+			return "", d.Version, fmt.Errorf("%w · %s", errDeploymentPending, task.ID)
+		}
+		err = deploymentResultError(d, res.OK, res.Msg)
+	}
+	receipt.At, receipt.OK = time.Now().Unix(), err == nil
 	if err == nil {
 		d.AppliedAt = receipt.At
 	} else {
@@ -368,39 +425,30 @@ func (a *API) deployVersion(serverID int64, expected string, automatic bool) (st
 			err = errors.New(detail)
 		}
 	}
-	return message, d.Version, err
+	return "配置已写入并重启相关服务", d.Version, err
 }
 
-func (p *deploymentPlan) send(c *agentConn) (string, error) {
-	switch {
-	case c == nil:
-		return "", errors.New("该服务器不在线（Agent 未连接）")
-	case c.readOnly():
-		return "", errors.New("节点处于仅监控模式，不能部署")
-	case p.blocked != "":
-		return "", errors.New(p.blocked)
-	}
-	result, err := c.apply(p.config, p.singbox, p.wireguard, p.external, p.files)
-	switch {
-	case errors.Is(err, errTimeout):
-		return "", errTimeout
-	case err != nil || result.Type != "result":
-		return "", errors.New("未收到有效的 Agent 回执，请检查连接")
-	case !result.OK:
+func deploymentResultError(d *store.Deployment, ok bool, msg string) error {
+	if !ok {
 		// Raw agent output may contain credentials. Persist only known failure categories.
 		for _, core := range []string{"xray", "sing-box"} {
-			if result.Msg == core+MissingLocalTLS {
-				return "", errors.New(core + MissingLocalTLS)
+			if msg == core+MissingLocalTLS {
+				return errors.New(core + MissingLocalTLS)
 			}
 		}
 		for _, reason := range []string{"恢复原配置失败", "未安装 xray", "未安装 sing-box", "未安装 wireguard-tools", "配置文件写入失败", "WireGuard 启动失败", "独立服务部署失败", "写入证书文件失败", "xray 配置校验失败", "sing-box 配置校验失败", "xray 重启失败", "sing-box 重启失败", "配置 JSON 解析失败"} {
-			if strings.Contains(result.Msg, reason) {
-				return "", errors.New(reason + "，请检查节点日志")
+			if strings.Contains(msg, reason) {
+				return errors.New(reason + "，请检查节点日志")
 			}
 		}
-		return "", errors.New("Agent 执行失败，请检查节点服务和日志")
-	case len(p.wireguard) > 0 && strings.Contains(result.Msg, "未安装 wireguard-tools"):
-		return "", errors.New("节点未安装 wireguard-tools，WireGuard 配置未生效")
+		return errors.New("Agent 执行失败，请检查节点服务和日志")
 	}
-	return result.Msg, nil
+	if strings.Contains(msg, "未安装 wireguard-tools") {
+		for _, in := range d.Inbounds {
+			if in.Protocol == "wireguard" {
+				return errors.New("节点未安装 wireguard-tools，WireGuard 配置未生效")
+			}
+		}
+	}
+	return nil
 }

@@ -35,7 +35,7 @@ func restoreStore(t *testing.T) (*Store, string) {
 func restoreFixture(t *testing.T, s *Store, mutation string) []byte {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "snapshot.db")
-	mustRestore(t, s.Snapshot(t.Context(), p))
+	mustRestore(t, s.DownloadSnapshot(t.Context(), p))
 	testDB, err := sql.Open("sqlite", p)
 	mustRestore(t, err)
 	_, err = testDB.Exec(`UPDATE settings SET value='restored' WHERE key='example';
@@ -67,11 +67,59 @@ func stageAndConfirm(t *testing.T, s *Store, path string, b []byte) *RestorePlan
 	return p
 }
 
+const priorWorkspaceSchema = `
+ALTER TABLE subscriptions DROP COLUMN paused;
+ALTER TABLE subscriptions DROP COLUMN alerts;
+ALTER TABLE subscriptions DROP COLUMN strategy;
+DROP TABLE sub_devices;
+DROP TABLE sub_deliveries;
+DROP TABLE line_samples;
+DROP TABLE deployment_tasks;
+DROP TABLE deployment_versions;
+`
+
+func TestWorkspaceUpgradeAndRestore(t *testing.T) {
+	s, path := restoreStore(t)
+	sub, err := s.CreateSub("legacy", []int64{})
+	mustRestore(t, err)
+	_, err = s.db.Exec(priorWorkspaceSchema)
+	mustRestore(t, err)
+	mustRestore(t, s.db.Close())
+	st, err := Open(path)
+	mustRestore(t, err)
+	defer st.db.Close()
+	migrated, err := st.SubByToken(sub.Token)
+	mustRestore(t, err)
+	if migrated == nil || migrated.ID != sub.ID || migrated.Paused || migrated.Alerts || migrated.Strategy != "" {
+		t.Fatal("legacy subscription changed during upgrade")
+	}
+	dev := newDeliveryDevice(t, st, sub.ID, "tablet")
+	token, err := st.SubDeviceToken(sub.ID, dev.ID)
+	mustRestore(t, err)
+	_, err = st.NoteDelivery(sub.ID, Delivery{DeviceID: dev.ID, At: 1234, Network: "192.0.2.0/24", Client: "test"})
+	mustRestore(t, err)
+	mustRestore(t, st.UpdateSubAccess(sub.ID, true, true, "fallback", SecurityEvent{}))
+	mustRestore(t, st.SetSetting(LineScheduleKey, `{"minutes":30,"targets":{"n1":"example"}}`))
+	backup := restoreFixture(t, st, "")
+	mustRestore(t, st.RevokeSubDevice(sub.ID, dev.ID, SecurityEvent{}))
+	stageAndConfirm(t, st, path, backup)
+	mustRestore(t, st.ApplyPendingRestore(path))
+	d, err := st.DeviceByToken(token)
+	mustRestore(t, err)
+	rows, err := st.Deliveries(sub.ID)
+	mustRestore(t, err)
+	restored, err := st.SubByToken(sub.Token)
+	mustRestore(t, err)
+	if d == nil || d.ID != dev.ID || len(rows) != 1 || rows[0].DeviceID != dev.ID || restored == nil || !restored.Paused || !restored.Alerts || restored.Strategy != "fallback" || st.GetSetting(LineScheduleKey) != "" {
+		t.Fatal("device or subscription restore mismatch, or test schedule resumed")
+	}
+}
+
 func TestRestoreRoundTrip(t *testing.T) {
 	s, path := restoreStore(t)
 	currentSession, err := s.CreateSession(1)
 	mustRestore(t, err)
-	b := restoreFixture(t, s, `ALTER TABLE subscriptions DROP COLUMN template_id;
+	b := restoreFixture(t, s, priorWorkspaceSchema+`ALTER TABLE subscriptions DROP COLUMN template_id;
 		ALTER TABLE subscriptions DROP COLUMN import_ids;
 		ALTER TABLE subscriptions DROP COLUMN source_ids;
 		DROP TABLE subscription_sources;

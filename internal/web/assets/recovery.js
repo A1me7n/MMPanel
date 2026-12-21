@@ -1,4 +1,7 @@
-import { api, esc, icon, toast } from './ui.js'
+import { api, esc, icon } from './ui.js'
+import { showBackupDownload } from './backup-download.js'
+import { inspectBackup, restoreSnapshot } from './backup-file.js'
+import { mountScheduledBackups } from './scheduled-backups.js'
 
 const path = '/api/backup/restore'
 const when = unix => new Date(unix*1000).toLocaleString('zh-CN',{hour12:false})
@@ -7,14 +10,17 @@ const resources = {servers:'服务器', inbounds:'托管节点', imported_nodes:
 export function recoveryCard() {
   return `<section class="card stack recovery">
     <div class="between"><h3>备份与恢复</h3>
-      <a href="/api/backup/download" download>${icon('down')} 下载数据库快照</a>
+      <button type="button" data-backup-download>${icon('down')} 下载数据库快照</button>
     </div>
     <p class="muted">备份含管理员信息、上游订阅地址、节点密钥和域名服务凭据，请加密保存。恢复后会按原计划刷新上游订阅，节点上的服务不会自动回退。</p>
+    <div data-scheduled class="stack">正在查询自动备份…</div>
     <div data-recovery aria-live="polite">正在查询恢复计划…</div>
   </section>`
 }
 
 export function mountRecovery(host,totp) {
+  mountScheduledBackups(host.closest('.recovery').querySelector('[data-scheduled]'))
+  host.closest('.recovery').querySelector('[data-backup-download]').onclick=showBackupDownload
   async function load() {
     try { render(await api(path)) }
     catch(e) {
@@ -28,11 +34,15 @@ export function mountRecovery(host,totp) {
     if (!plan) {
       body=`<form class="stack" data-restore>
         <label>选择可信的 MMPanel 备份
-          <input type="file" name="backup" aria-label="数据库备份" accept=".db,.sqlite,.sqlite3" required>
+          <input type="file" name="backup" aria-label="数据库备份" accept=".mmpbak,.db,.sqlite,.sqlite3" required>
+        </label>
+        <small data-backup-type>支持加密备份 .mmpbak 和普通 SQLite 快照。按文件内容识别。</small>
+        <label hidden data-backup-password>备份密码
+          <input type="password" autocomplete="off" maxlength="256" placeholder="下载这份备份时设置的密码" disabled>
         </label>
         <div class="between">
-          <small>上限 200 MiB。预检不会覆盖当前数据。</small>
-          <button type="submit">上传并预检</button>
+          <small>快照上限 200 MiB。预检不会覆盖当前数据。</small>
+          <button type="submit" disabled>上传并预检</button>
         </div>
       </form>`
     } else {
@@ -76,11 +86,65 @@ export function mountRecovery(host,totp) {
       finally { buttons.forEach(b=>b.disabled=false);button.textContent=old }
     }
     const upload=host.querySelector('[data-restore]')
-    if (upload) upload.onsubmit=e=>{
-      e.preventDefault()
-      const file=upload.elements.backup.files[0]
-      if (!file || !file.size || file.size>200*1024*1024) return toast('请选择非空且不超过 200 MiB 的备份')
-      submit(upload.querySelector('button'),()=>api(path,{method:'POST',body:file}),'正在校验…')
+    if (upload) {
+      const picker=upload.elements.backup, button=upload.querySelector('[type=submit]')
+      const field=upload.querySelector('[data-backup-password]'), password=field.querySelector('input')
+      const description=upload.querySelector('[data-backup-type]')
+      let selected
+      picker.onchange=async ()=>{
+        const file=picker.files[0]
+        selected=null
+        button.disabled=field.hidden=password.disabled=error.hidden=true
+        password.value=''
+        password.required=false
+        button.textContent='上传并预检'
+        description.textContent=file?'正在识别文件…':'请选择加密备份或普通 SQLite 快照'
+        if(!file) return
+        try {
+          const {encrypted,size}=await inspectBackup(file)
+          if(file!==picker.files[0] || !upload.isConnected) return
+          selected=file
+          const mb=(size/1048576).toFixed(2)+' MiB'
+          field.hidden=password.disabled=!encrypted
+          password.required=encrypted
+          description.textContent=encrypted?
+            `加密备份 · ${mb}。本机解密成功后只上传数据库，备份密码不发送给主控。`:
+            `普通 SQLite 快照 · ${mb}。上传后将在主控预检。`
+          button.textContent=encrypted?'解密并预检':'上传并预检'
+          button.disabled=false
+        } catch(err) {
+          if(file!==picker.files[0]) return
+          description.textContent='请重新选择文件'
+          error.textContent=err.message
+          error.hidden=false
+        }
+      }
+      upload.onsubmit=e=>{
+        e.preventDefault()
+        const file=selected
+        if(!file || file!==picker.files[0] || button.disabled) return
+        submit(button,async()=>{
+          const controller=new AbortController()
+          const {signal}=controller
+          const stop=()=>controller.abort()
+          window.addEventListener('pagehide',stop,{signal})
+          window.addEventListener('hashchange',stop,{signal})
+          document.addEventListener('signed-out',stop,{signal})
+          picker.disabled=password.disabled=true
+          try {
+            const pending=restoreSnapshot(file,password.value,signal)
+            password.value=''
+            const body=await pending
+            if(!upload.isConnected || !host.isConnected || signal.aborted) throw Error('操作已取消')
+            button.textContent='正在上传并预检…'
+            return await api(path,{method:'POST',body,signal})
+          } finally {
+            controller.abort()
+            picker.disabled=false
+            password.disabled=field.hidden
+          }
+        },field.hidden?'正在校验…':'正在本机解密…')
+      }
     }
     const confirmForm=host.querySelector('[data-confirm-restore]')
     if (confirmForm) confirmForm.onsubmit=e=>{

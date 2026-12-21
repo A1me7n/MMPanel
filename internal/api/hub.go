@@ -14,25 +14,33 @@ import (
 // ---- 主控 ⇄ Agent 消息 ----
 
 type msgIn struct {
-	Terminal      *TerminalFrame              `json:"terminal,omitempty"`
-	AgentOps      *AgentCapabilities          `json:"agent_ops,omitempty"`
-	Timing        *PanelTiming                `json:"timing,omitempty"`
-	VPSManagement bool                        `json:"vps_management,omitempty"`
-	VPS           *VPSReport                  `json:"vps,omitempty"`
-	Diagnostics   bool                        `json:"diagnostics,omitempty"`
-	Checks        []ListenerCheck             `json:"checks,omitempty"`
-	MonitorOnly   bool                        `json:"monitor_only"`
-	Sample        *monitor.Sample             `json:"sample"`
-	Type          string                      `json:"type"` // hello / result / status / traffic
-	ID            string                      `json:"id"`
-	Version       string                      `json:"version"`
-	OK            bool                        `json:"ok"`
-	Msg           string                      `json:"msg"`
-	XrayRunning   bool                        `json:"xray_running"`
-	Traffic       map[string]map[string]int64 `json:"traffic"`
-	Cert          string                      `json:"cert"`
-	Key           string                      `json:"key"`
-	Raw           json.RawMessage             `json:"-"`
+	CanFiles       bool                        `json:"can_files,omitempty"`
+	FileReport     *FileReport                 `json:"file_report,omitempty"`
+	Components     bool                        `json:"components,omitempty"`
+	ComponentWrite bool                        `json:"component_write,omitempty"`
+	Component      *ComponentStatus            `json:"component,omitempty"`
+	CanPreflight   bool                        `json:"deployment_checks,omitempty"`
+	Preflight      *PreflightReport            `json:"preflight,omitempty"`
+	LastTask       *AgentDeploymentResult      `json:"last_task,omitempty"`
+	Terminal       *TerminalFrame              `json:"terminal,omitempty"`
+	AgentOps       *AgentCapabilities          `json:"agent_ops,omitempty"`
+	Timing         *PanelTiming                `json:"timing,omitempty"`
+	VPSManagement  bool                        `json:"vps_management,omitempty"`
+	VPS            *VPSReport                  `json:"vps,omitempty"`
+	Diagnostics    bool                        `json:"diagnostics,omitempty"`
+	Checks         []ListenerCheck             `json:"checks,omitempty"`
+	MonitorOnly    bool                        `json:"monitor_only"`
+	Sample         *monitor.Sample             `json:"sample"`
+	Type           string                      `json:"type"` // hello / result / status / traffic
+	ID             string                      `json:"id"`
+	Version        string                      `json:"version"`
+	OK             bool                        `json:"ok"`
+	Msg            string                      `json:"msg"`
+	XrayRunning    bool                        `json:"xray_running"`
+	Traffic        map[string]map[string]int64 `json:"traffic"`
+	Cert           string                      `json:"cert"`
+	Key            string                      `json:"key"`
+	Raw            json.RawMessage             `json:"-"`
 }
 
 type fileSpec struct {
@@ -42,44 +50,54 @@ type fileSpec struct {
 }
 
 type msgOut struct {
-	Terminal  *TerminalFrame    `json:"terminal,omitempty"`
-	Upgrade   *update.Image     `json:"upgrade,omitempty"`
-	VPS       *VPSRequest       `json:"vps,omitempty"`
-	Ports     []DiagnosticPort  `json:"ports,omitempty"`
-	Type      string            `json:"type"` // apply / status / traffic / acme-http
-	ID        string            `json:"id"`
-	Domain    string            `json:"domain,omitempty"`
-	Email     string            `json:"email,omitempty"`
-	Config    any               `json:"config,omitempty"`
-	SingBox   any               `json:"singbox,omitempty"`
-	WireGuard map[string]string `json:"wireguard,omitempty"`
-	Ext       []extProc         `json:"ext,omitempty"`
-	Files     []fileSpec        `json:"files,omitempty"`
+	FileRequest *FileRequest      `json:"file_request,omitempty"`
+	Component   *ComponentRequest `json:"component,omitempty"`
+	Version     string            `json:"version,omitempty"`
+	TaskID      string            `json:"task_id,omitempty"`
+	Preflight   *PreflightRequest `json:"preflight,omitempty"`
+	Terminal    *TerminalFrame    `json:"terminal,omitempty"`
+	Upgrade     *update.Image     `json:"upgrade,omitempty"`
+	VPS         *VPSRequest       `json:"vps,omitempty"`
+	Ports       []DiagnosticPort  `json:"ports,omitempty"`
+	Type        string            `json:"type"` // apply / status / traffic / acme-http
+	ID          string            `json:"id"`
+	Domain      string            `json:"domain,omitempty"`
+	Email       string            `json:"email,omitempty"`
+	Config      any               `json:"config,omitempty"`
+	SingBox     any               `json:"singbox,omitempty"`
+	WireGuard   map[string]string `json:"wireguard,omitempty"`
+	Ext         []extProc         `json:"ext,omitempty"`
+	Files       []fileSpec        `json:"files,omitempty"`
 }
 
 type agentConn struct {
-	ops            AgentCapabilities
-	version        string
-	upgradeMu      sync.Mutex
-	upgradePlan    *agentUpdatePlan
-	bootstrapPlan  *agentBootstrapPlan // protected by upgradeMu, never holds credentials
-	canManageVPS   bool
-	vpsMu          sync.Mutex
-	firewallPlan   *firewallPlan   // protected by vpsMu, scoped to this connection
-	terminalTicket *terminalTicket // one use, protected by vpsMu
-	terminalRef    string
-	terminal       TerminalSlot
-	canDiagnose    bool
-	srvID          int64
-	conn           *websocket.Conn
-	writeMu        sync.Mutex
-	mu             sync.Mutex
-	pending        map[string]chan msgIn
-	monitorOnly    bool
-	rtt            time.Duration
-	pongAt         time.Time
-	sentPing       time.Time
-	samples        []monitor.Sample
+	files                              bool
+	canComponents, canChangeComponents bool
+	componentPlan                      *componentPlan // protected by the VPS deployment mutex
+	canPreflight                       bool
+	closed                             chan struct{}
+	ops                                AgentCapabilities
+	version                            string
+	upgradeMu                          sync.Mutex
+	upgradePlan                        *agentUpdatePlan
+	bootstrapPlan                      *agentBootstrapPlan // protected by upgradeMu, never holds credentials
+	canManageVPS                       bool
+	vpsMu                              sync.Mutex
+	firewallPlan                       *firewallPlan   // protected by vpsMu, scoped to this connection
+	terminalTicket                     *terminalTicket // one use, protected by vpsMu
+	terminalRef                        string
+	terminal                           TerminalSlot
+	canDiagnose                        bool
+	srvID                              int64
+	conn                               *websocket.Conn
+	writeMu                            sync.Mutex
+	mu                                 sync.Mutex
+	pending                            map[string]chan msgIn
+	monitorOnly                        bool
+	rtt                                time.Duration
+	pongAt                             time.Time
+	sentPing                           time.Time
+	samples                            []monitor.Sample
 }
 
 func (a *agentConn) write(v any) error {
@@ -159,8 +177,8 @@ func (a *agentConn) traffic() (msgIn, error) {
 	}
 }
 
-func (a *agentConn) apply(config any, singbox any, wg map[string]string, ext []extProc, files []fileSpec) (msgIn, error) {
-	id := randID()
+func (a *agentConn) apply(req msgOut, wait time.Duration) (reply msgIn, err error) {
+	id := req.ID
 	ch := make(chan msgIn, 1)
 	a.mu.Lock()
 	a.pending[id] = ch
@@ -168,29 +186,42 @@ func (a *agentConn) apply(config any, singbox any, wg map[string]string, ext []e
 	defer func() {
 		a.mu.Lock()
 		delete(a.pending, id)
+		// A result and a dropped connection (or timer) may be ready together.
+		// Drain before releasing the lock. Any later result uses reconciliation.
+		if err != nil {
+			select {
+			case reply = <-ch:
+				err = nil
+			default:
+			}
+		}
 		a.mu.Unlock()
 	}()
-	if err := a.write(msgOut{Type: "apply", ID: id, Config: config, SingBox: singbox, WireGuard: wg, Ext: ext, Files: files}); err != nil {
+	if err := a.write(req); err != nil {
 		return msgIn{}, err
 	}
 	select {
 	case r := <-ch:
 		return r, nil
-	case <-time.After(60 * time.Second):
+	case <-a.closed:
+		return msgIn{}, errTimeout
+	case <-time.After(wait):
 		return msgIn{}, errTimeout
 	}
 }
 
-func (a *agentConn) dispatch(m msgIn) {
+func (a *agentConn) dispatch(m msgIn) bool {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	ch := a.pending[m.ID]
-	a.mu.Unlock()
 	if ch != nil {
 		select {
 		case ch <- m:
 		default:
 		}
+		return true
 	}
+	return false
 }
 
 // Hub 管理所有在线 Agent 连接

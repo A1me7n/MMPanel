@@ -79,6 +79,9 @@ func (a *API) applySource(x *store.SubscriptionSource, raw string, p sourcePrevi
 		}
 	}
 	rows := matchSourceRows(old, p.Nodes, x.URL == raw)
+	x.Changes, _ = sourceDifference(old, rows)
+	x.Usage = p.Usage
+	x.RestoredFrom = 0
 	x.URL = raw
 	x.LastTry = time.Now().Unix()
 	x.LastSuccess = x.LastTry
@@ -116,8 +119,10 @@ func (a *API) refreshDueSources(now int64) {
 	if err != nil {
 		return
 	}
+	var notices []string
 	for _, row := range rows {
-		if !sourceDue(&row, now) || !a.sources.begin(row.ID) {
+		checkAlerts := row.Enabled && (row.Alerts != (store.SourceAlerts{}) || row.Notified != (store.SourceNotice{}))
+		if (!sourceDue(&row, now) && !checkAlerts) || !a.sources.begin(row.ID) {
 			continue
 		}
 		func() {
@@ -131,10 +136,26 @@ func (a *API) refreshDueSources(now int64) {
 			}
 			// It may have been disabled, edited or refreshed since the list read.
 			x, err := a.st.GetSource(row.ID)
-			if err == nil && sourceDue(x, now) {
+			if err != nil || x == nil {
+				return
+			}
+			if sourceDue(x, now) {
 				_ = a.refreshSource(a.sourceContext(context.Background()), x)
+				// The attempted update might have failed to commit.
+				x, err = a.st.GetSource(row.ID)
+				if err != nil || x == nil {
+					return
+				}
+			}
+			if message := a.claimSourceNotice(x, now); message != "" {
+				notices = append(notices, message)
 			}
 		}()
+	}
+	for len(notices) > 0 {
+		n := min(len(notices), 10)
+		a.notify("MMPanel · 订阅源提醒\n" + strings.Join(notices[:n], "\n"))
+		notices = notices[n:]
 	}
 }
 

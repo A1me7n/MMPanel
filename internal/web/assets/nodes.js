@@ -5,12 +5,13 @@ import {
   transportsFor, modesFor, transportName, securityName, maxPort,
 } from './node-profiles.js'
 import { batchWizard } from './node-batch.js'
+import { checkDeployment, preflightSummary, versionList, bindVersionRestore, pendingTask, bindTask } from './deployment-review.js'
 import { importAction, importEditor, importedGroup } from './node-import.js'
 import { sourceAction, sourceEditor } from './sources.js'
 
 const statuses = new Map([
   ['unverified', '待核对'], ['pending', '待部署'], ['synced', '已同步'],
-  ['failed', '部署失败'], ['deploying', '部署中'],
+  ['failed', '部署失败'], ['deploying', '部署中'], ['unconfirmed','结果待核对'],
 ])
 const changes = new Map([['added', '新增'], ['changed', '修改'], ['removed', '移除']])
 const protocolName = p => protocols.get(p) || p
@@ -31,6 +32,7 @@ function historyList(deployment) {
     ${records.map(r => `<div class="nd-record">
       ${r.ok ? chip('成功', 'synced') : chip('失败', 'failed')}
       <code>${esc(r.version)}</code><small>${date(r.at)}</small>
+      ${r.task_id ? `<span>任务 · <code>${esc(r.task_id)}</code></span>` : ''}
       ${r.error ? `<span class="warn">${esc(r.error)}</span>` : ''}
     </div>`).join('')}
   </details>`
@@ -68,8 +70,8 @@ function groupCard(server, all, visible, deployment) {
   const kinds = new Map((diff || []).map(change => [change.id, change.kind]))
   const revoked = (diff || []).filter(c => c.kind === 'removed')
   const total = all.reduce((sum, n) => sum + n.up + n.down, 0)
-  const showReview = !readOnly && (all.length || deployment.applied_version || diff?.length || error)
-  const reviewLabel = !online || status === 'deploying' ? '查看配置' : status === 'failed' ? '重试部署' : '复核部署'
+  const showReview = !readOnly && (all.length || deployment.task || deployment.applied_version || diff?.length || error)
+  const reviewLabel = status === 'unconfirmed' ? '核对任务' : !online || status === 'deploying' ? '查看配置' : status === 'failed' ? '重试部署' : '复核部署'
   const selected = all.length === visible.length ? '' : '，匹配 ' + visible.length + ' 个'
   return `<article class="nd-group" data-vps="${id}">
     <header class="between">
@@ -90,6 +92,7 @@ function groupCard(server, all, visible, deployment) {
       </div>
     </header>
     ${error ? `<p class="nd-notice nd-error">上次部署失败 · ${esc(error)}</p>` : ''}
+    ${deployment.task ? `<p class="nd-notice">任务 ${esc(deployment.task.id)} · ${date(deployment.task.started_at)} 下发，等待有效回执</p>` : ''}
     ${deployment.warning ? `<p class="nd-notice">${esc(deployment.warning)}</p>` : ''}
     ${revoked.length ? `<p class="nd-notice">待从远端撤销 · ${revoked.map(c => esc(c.name)).join('、')}${!online ? '。请在恢复连接后完成部署。' : ''}</p>` : ''}
     ${visible.length ? `
@@ -131,7 +134,7 @@ export function renderNodes(host, ctx) {
   const manageable = servers.filter(s => !s.monitor_only)
   const needsReview = s => {
     const state = plans.get(s.id)?.status
-    return !s.monitor_only && (['pending','failed'].includes(state) || state === 'unverified' && groups.get(s.id).length > 0)
+    return !s.monitor_only && (['pending','failed','unconfirmed'].includes(state) || state === 'unverified' && groups.get(s.id).length > 0)
   }
   const pending = manageable.filter(needsReview).length
   const filters = [['', '全部节点', nodes.length], ['enabled', '启用', enabled],
@@ -142,6 +145,7 @@ export function renderNodes(host, ctx) {
         ${filters.map(([key, label, n]) => `<button data-tab="${key}" aria-pressed="${!key}">${label} <b>${n}</b></button>`).join('')}
       </div>
       <div class="row nd-create">
+        <a href="#/quality">线路质量</a>
         <button data-op="import">${icon('subs')}导入链接</button>
         <button data-source-op="add">${icon('down')}导入订阅源</button>
         ${manageable.length ? `
@@ -546,16 +550,30 @@ export async function reviewDeployment(server, refresh) {
     if (!target) throw Error('该服务器已不存在')
     const { ok, deployment: plan, ...config } = response
     if (!plan?.draft_version) throw Error('未获取到草稿版本，请刷新后重新复核')
-    const blocked = target.monitor_only ? '仅监控模式不支持下发配置。'
+    let blocked = target.monitor_only ? '仅监控模式不支持下发配置。'
+      : plan.status === 'deploying' ? '服务器正在部署，请稍后刷新。'
+      : plan.task ? '确认任务结果后才能继续部署。'
       : !target.online ? '服务器离线。恢复连接后请重新复核。'
-      : plan.blocked ? '请修正配置后重新复核。'
-      : plan.status === 'deploying' ? '服务器正在部署，请稍后刷新。' : ''
+      : plan.blocked ? '请修正配置后重新复核。' : ''
+    let report
+    if (!blocked) {
+      view.textContent = '正在只读检查 Agent、组件、证书和监听端口…'
+      try {
+        report = await checkDeployment(server.id, plan.draft_version)
+        if (report.blocked) blocked = '请处理预检问题后重新复核。'
+      } catch (e) { blocked = e.message }
+      if (!current()) return
+    }
     view.innerHTML = `
       ${versionSummary(plan)}
+      ${plan.status !== 'deploying' ? pendingTask(plan.task) : ''}
+      ${preflightSummary(report)}
+      ${report?.checks.some(c => ['xray','sing-box'].includes(c.label) && c.state !== 'pass') ? `<a href="#/components/${server.id}">检查该 VPS 的组件版本</a>` : ''}
       <details class="nd-config"><summary>查看最终配置（含敏感凭据）</summary><pre class="ops-log"></pre></details>
       ${historyList(plan)}
-      ${blocked ? `<p class="nd-notice">${blocked}</p>` : `
-        <label class="nd-confirm"><input type="checkbox">
+      ${!target.monitor_only ? versionList(plan, date) : ''}
+      ${blocked ? `<p class="nd-notice">${esc(blocked)}</p>` : `
+        <label class="nd-confirm"><input type="checkbox" data-confirm>
           <span>我已核对「${esc(target.name)}」的全部变更，允许覆盖配置并重启相关服务。</span>
         </label>`}
       <div class="row end nd-bottom">
@@ -568,16 +586,20 @@ export async function reviewDeployment(server, refresh) {
     }
     const review = view.querySelector('[data-reload]')
     review.onclick = reload
+    bindVersionRestore(view, base, plan, reload, refresh, error)
+    bindTask(view, base, plan.task, reload, refresh)
     if (blocked) return
-    const checkbox = view.querySelector('input')
+    const checkbox = view.querySelector('[data-confirm]')
     const deploy = view.querySelector('[data-deploy]')
     checkbox.onchange = () => { deploy.disabled = !checkbox.checked }
     deploy.onclick = async () => {
       if (!checkbox.checked || deploy.disabled) return
       checkbox.disabled = deploy.disabled = review.disabled = true
+      for (const b of view.querySelectorAll('[data-version]')) b.disabled = true
       deploy.textContent = '正在部署…'
       try {
-        await api(base + '/deploy?version=' + encodeURIComponent(plan.draft_version), { method:'POST' })
+        const result = await api(base + '/deploy?version=' + encodeURIComponent(plan.draft_version), { method:'POST' })
+        if (result.version !== plan.draft_version) throw Error('部署回执版本不符，请重新核对')
       } catch (e) {
         if (!current()) {
           toast(e.message)

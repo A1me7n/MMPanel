@@ -85,7 +85,7 @@ func (a *API) hChannels(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		raw, _ := json.Marshal(c)
-		if a.st.SetSetting(channelSetting, string(raw)) != nil {
+		if a.st.SetSettingsWithAudit(map[string]string{channelSetting: string(raw)}, requestEvent(r, "notification_channels", "服务监控通知设置")) != nil {
 			writeErr(w, 500, "保存通知配置失败")
 			return
 		}
@@ -179,21 +179,12 @@ func (a *API) hChannelTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := a.channels()
-	if !c.send(r.Context(), req.Kind, c.format("MMPanel 测试消息")) {
-		writeErr(w, 502, "渠道未确认接收，请检查保存的配置、网络和机器人安全设置")
-		return
+	for _, target := range a.alertTargets(c) {
+		if (req.Kind == "feishu" || req.Kind == "wecom" || req.Kind == "resend") && req.Kind == target.kind &&
+			a.sendAlert(r.Context(), target, "渠道测试", c.format("MMPanel 测试消息")) {
+			writeJSON(w, map[string]any{"ok": true})
+			return
+		}
 	}
-	writeJSON(w, map[string]any{"ok": true})
-}
-
-func (c alertChannels) sendExtra(text string) {
-	if c.Feishu != "" {
-		go c.send(context.Background(), "feishu", text)
-	}
-	if c.Wecom != "" {
-		go c.send(context.Background(), "wecom", text)
-	}
-	if c.Resend != "" {
-		go c.send(context.Background(), "resend", text)
-	}
+	writeErr(w, 502, "渠道未确认接收，请检查保存的配置、网络和机器人安全设置")
 }

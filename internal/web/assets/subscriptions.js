@@ -1,5 +1,6 @@
 import { formDialog, modal } from './ui.js'
-import { sourceAction, sourceHeading } from './sources.js'
+import { openDelivery } from './delivery.js'
+import { sourceAction, sourceHeading, hasSourcePolicy } from './sources.js'
 
 const endpoint = '/api/subscriptions'
 const mainFormats = [['clash', 'Clash / Mihomo'], ['singbox', 'sing-box'], ['v2ray', 'V2Ray']]
@@ -158,10 +159,10 @@ function editSubscription(item, ctx) {
       <p class="muted">勾选后与上方选择的自建节点合并到同一条订阅。外部节点的变化立即生效，不计入 VPS 流量。</p>
       ${sourceChoices.size ? `<div class="src-follow">
         <strong>整组跟随订阅源</strong>
-        <p class="muted">自动加入该来源以后新增的节点。取消整组跟随后，可在下方选择单条。</p>
+        <p class="muted">自动跟随新增节点，并按来源规则分组排序。取消整组跟随后可选择单条，筛选和重命名仍生效。保存后可在预览查看结果。</p>
         ${[...sourceChoices.values()].map(s=>`<label>
           <input type="checkbox" data-follow="${s.id}" ${followed.has(s.id)?'checked':''}>
-          <span>${esc(s.name)}</span><small>${s.removed?'已移除':s.enabled?s.count+' 个节点':'已停用'}</small>
+          <span>${esc(s.name)}</span><small>${s.removed?'已移除':s.enabled?s.count+' 个节点'+(hasSourcePolicy(s)?' · 有规则':''):'已停用'}</small>
         </label>`).join('')}
       </div><strong>按条选择</strong>` : ''}
       <div data-import-picker></div>
@@ -277,10 +278,11 @@ function editAddress({ baseURL, api, esc, toast, refresh }) {
 }
 
 // Keep the bearer URL out of the DOM and generate QR images only via the controller.
-function share(item, format, qr, ctx) {
+function share(item, format, qr, ctx, device=0) {
   const { base, copyText, esc, warning } = ctx
   const query = format ? '?format=' + format : ''
   const params = new URLSearchParams()
+  if (device) params.set('device',String(device))
   if (format) params.set('format', format)
   if (!ctx.baseURL) params.set('origin', location.origin)
   const suffix=params.size ? '?' + params : ''
@@ -419,7 +421,7 @@ function nodeDetails(item, format, ctx, read) {
 function confirmChange(item, rotate, { api, esc, toast, refresh }) {
   const action = rotate ? '轮换链接' : '删除订阅'
   const box = formDialog(action, `<p>确认${rotate ? '为' : '删除'}「${esc(item.name)}」${rotate ? '生成新链接' : ''}？</p>
-    <p class="muted">${rotate ? '旧链接和二维码将立即失效。请将新链接重新导入所有设备。若曾泄露配置，还需更换节点凭据并部署。'
+    <p class="muted">${rotate ? '原主链接和二维码立即失效。独立设备链接不受影响。若曾泄露配置，还需更换节点凭据并部署。'
       : '此订阅链接将失效。已创建的节点仍然保留，删除后无法恢复原链接。'}</p>`,
     async () => {
       await api(endpoint + '/' + item.id + (rotate ? '/rotate?summary=1' : ''), { method:rotate ? 'POST' : 'DELETE' })
@@ -444,6 +446,7 @@ function subscriptionCard(item, ctx) {
       <div><div class="row"><h2>${esc(item.name)}</h2><span class="tag sub-mode">${sourceLabels[mode]}</span></div><small>${scope}</small></div>
       <button data-op="edit" class="plain">${icon('edit')}编辑</button>
     </div>
+    <div class="between sd-access"><small>${item.paused?'已暂停下载':item.alerts?'访问提醒已开启':'按需配置访问提醒'}</small><button data-op="access">${icon('clock')}设备与记录</button></div>
     ${ctx.legacyLinks?.has(item.id)?'<p class="warn">此订阅使用旧版短令牌。建议轮换链接并更新设备。</p>':''}
     ${item.expire_at && !expired ? `<small>${icon('clock')} 链接到期 · ${esc(new Date(item.expire_at*1000).toLocaleString('zh-CN'))}</small>` : ''}
     <p class="warn" data-limit ${expired ? '' : 'hidden'}>链接已到期，编辑订阅可修改有效期。</p>
@@ -529,6 +532,7 @@ function wireCard(card, item, ctx) {
     const op = button?.dataset.op
     if (op === 'retry') return update()
     if (op === 'nodes') return nodeDetails(item,button.dataset.format,ctx,read)
+    if (op === 'access') return openDelivery(item,ctx,(device,qr)=>share(item,format.value,qr,ctx,device))
     if (op === 'edit') editSubscription(item, ctx)
     if (op === 'preview') {
       const best = mainFormats.find(([key])=>stats.get(key)?.included)
@@ -562,7 +566,7 @@ export async function renderSubscriptions(host, ctx) {
     <details class="sub-security">
       <summary>${icon('certs')} 订阅链接保护 <small>随机令牌 · 无效请求限流</small></summary>
       <p>新建和轮换的链接使用 192 位随机令牌。同一来源一分钟内累计 12 次无效尝试后会暂时受限。遇到 429 请等待后再更新。</p>
-      <p>链接和二维码都能读取节点凭据。建议每台设备单独建订阅，使用 HTTPS，临时链接可设到期时间。泄露后立即轮换链接，并更换已导出的节点凭据。</p>
+      <p>链接和二维码都能读取节点凭据。建议使用 HTTPS，为支持的自建节点在「设备与记录」中分配独立凭据。主链接泄露时请轮换主链接并更换已导出的节点凭据。设备丢失时请撤销对应设备并复核部署。</p>
     </details>
     ${subs.length
       ? `<div class="sub-grid">${subs.map(item => subscriptionCard(item, view)).join('')}</div>`

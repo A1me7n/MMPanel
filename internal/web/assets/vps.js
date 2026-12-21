@@ -16,6 +16,35 @@ const serviceName = key => key==='xray'?'Xray':'sing-box'
 const adminFields = totp => `<label>当前管理员密码<input type="password" name="password" autocomplete="current-password" required></label>
   ${totp?'<label>两步验证码<input name="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" required></label>':''}`
 
+const permissionFields = [
+  ['terminal','浏览器终端','Agent 终端和手动 SSH。关闭时会断开当前终端。'],
+  ['upgrade','Agent 升级','在线更新及旧版 Agent 通过 SSH 的首次升级。'],
+  ['service','服务启停','启动、停止或重启 Xray 和 sing-box。关闭后仍可看日志。'],
+  ['firewall','防火墙写入','放行端口或撤销面板规则。关闭后仅查看，不删除现有规则。'],
+  ['files','文件管理','允许浏览 Agent 专用文件目录，写入和恢复需再次验证。默认关闭。'],
+  ['components','组件变更','允许受支持的 Agent 安装、升级或回退组件。默认关闭。'],
+]
+const permissionsButton = `<button type="button" data-permissions>${icon('certs')} Agent 权限</button>`
+
+export function permissionForm(data,secure) {
+  const p={files:false,components:false,...data.permissions}
+  if (!p?.revision || permissionFields.some(([k])=>typeof p[k]!=='boolean')) throw Error('权限信息不完整，请重新读取')
+  return `<form class="stack vps-permissions" autocomplete="off">
+    <div class="between"><h3>Agent 权限</h3><small>${esc(data.name)} · ${esc(data.address)}</small></div>
+    <div class="vps-permission-list">${permissionFields.map(([key,name,help])=>`<label>
+      <input type="checkbox" name="${key}" ${p[key]?'checked':''} ${secure?'':'disabled'}>
+      <span><strong>${name}</strong><small>${help}</small></span>
+    </label>`).join('')}</div>
+    <p class="muted">仅限制主控发起的以上操作。勾选后仍需 Agent 在线且本机已授权。不会切换监控模式，也不改变节点部署、证书签发或独立 SSH 登录。</p>
+    ${secure?`<p class="vps-note muted" data-changes role="status">当前没有改动</p>
+      <div class="grid2">${adminFields(data.totp)}</div>
+      <label><input type="checkbox" name="confirm" required>已核对服务器和权限变更</label>`:
+      '<p class="warn">请通过 HTTPS 或本机回环地址登录面板后修改权限。</p>'}
+    <div class="between"><button type="button" data-back>${icon('back')} 返回</button>
+      ${secure?'<button type="submit" class="pri" disabled>保存权限</button>':''}</div>
+  </form>`
+}
+
 export function terminalChoices({agent_terminal_user:user,agent_terminal_ref:ref,terminal},secure) {
   if(!secure) return '<p class="muted">请从 HTTPS 面板或本机回环地址打开终端和服务操作。</p>'
   const enabled=typeof user==='string' && user.trim() && user.trim()!=='root' && typeof ref==='string' && ref.trim()
@@ -60,7 +89,7 @@ function service(key,state,logs,control) {
     </div>`:''}</div>`
 }
 
-export function manageVPS(server) {
+export function manageVPS(server,initial='status',afterSave) {
   const path = '/api/servers/'+server.id+'/vps'
   const box = modal(server.name+' · VPS 管理','<section class="vps-admin stack"></section>')
   const content = box.querySelector('.vps-admin')
@@ -74,6 +103,61 @@ export function manageVPS(server) {
     content.innerHTML=html
     error.textContent=''
     box.scrollTop=0
+  }
+  async function permissions() {
+    paint('<p class="muted" role="status">正在读取此 VPS 的 Agent 权限…</p>')
+    const leave=()=>initial==='permissions'?box.close():refresh()
+    try {
+      const data=await api(path+'/permissions')
+      if(!active()) return
+      const secure=data.secure && window.isSecureContext
+      paint(permissionForm(data,secure))
+      button('[data-back]',leave)
+      if(!secure) return
+      const form=get('form'), f=form.elements, submit=get('[type=submit]')
+      const changes=()=>{
+        const lines=permissionFields.flatMap(([key,label])=>f[key].checked===data.permissions[key]?[]:[(f[key].checked?'开启':'关闭')+label])
+        get('[data-changes]').textContent=lines.length?'本次将'+lines.join('、'):'当前没有改动'
+        submit.disabled=!lines.length
+        f.confirm.checked=false
+      }
+      for(const [key] of permissionFields) f[key].onchange=changes
+      form.onsubmit=async e=>{
+        e.preventDefault()
+        if(submit.disabled || !form.reportValidity()) return
+        const body=Object.fromEntries(permissionFields.map(([key])=>[key,f[key].checked]))
+        Object.assign(body,{revision:data.permissions.revision,password:f.password.value,code:f.code?.value||'',confirm:f.confirm.checked})
+        f.password.value=''
+        if(f.code) f.code.value=''
+        f.confirm.checked=false
+        for(const el of f) el.disabled=true
+        submit.textContent='正在保存…'
+        error.textContent=''
+        try {
+          const request=api(path+'/permissions',{method:'PUT',body})
+          body.password=body.code=''
+          const result=await request
+          toast(result.message)
+          if(active()) leave()
+          afterSave?.()
+        } catch(err) {
+          if(!active() || !form.isConnected) return
+          error.textContent=err.message
+          for(const el of f) el.disabled=false
+          submit.textContent='保存权限'
+          if(!get('[data-reload]')) {
+            submit.insertAdjacentHTML('beforebegin','<button type="button" data-reload>重新读取</button>')
+            button('[data-reload]',permissions)
+          }
+        }
+      }
+    } catch(err) {
+      if(!active()) return
+      paint(' <div class="between"><button data-back>返回</button><button data-reload>重新读取权限</button></div>')
+      error.textContent=err.message
+      button('[data-back]',leave)
+      button('[data-reload]',permissions)
+    }
   }
   async function refresh(next=address) {
     paint('<p class="muted" role="status">正在读取本机服务、监听和 UFW 规则…</p>')
@@ -95,16 +179,21 @@ export function manageVPS(server) {
       }
       const secure=data.secure && window.isSecureContext
       const logs=secure && s.service_logs
-      paint(`${terminalChoices(s,secure)}
+      const p=data.permissions||{}
+      const closed=permissionFields.filter(([key])=>p[key]===false).map(([,name])=>name)
+      const needSSH=p.terminal!==false && !s.terminal && !s.agent_terminal_user
+      const needService=p.service!==false && !s.service_control
+      paint(`<div class="between">${permissionsButton}<small>${closed.length?'已关闭 '+closed.join('、'):'按 Agent 本机授权执行'}</small></div>
+      ${p.terminal===false?'':terminalChoices(s,secure)}
       <div class="between"><h3>系统服务</h3>
         <button type="button" data-refresh>${icon('refresh')} 刷新</button></div>
       <div class="vps-services">
         ${service('xray',s.xray,logs,s.service_control)}${service('sing-box',s.singbox,logs,s.service_control)}
       </div>
-      ${secure && (!logs || !s.terminal || !s.service_control)?`<details class="muted"><summary>部分运维功能不可用</summary>
+      ${secure && (!logs || needSSH || needService)?`<details class="muted"><summary>部分运维功能不可用</summary>
           <p>请升级完整管理 Agent 至 0.21.0 或更高版本，确保通过 HTTPS 或回环地址接入。</p>
-          ${!s.service_control?'<p>服务操作要求以 root 运行 Agent 并使用默认的 xray 和 sing-box 单元。</p>':''}
-          ${!s.terminal?'<p>手动 SSH 需要可读取的 Ed25519 主机公钥。使用非标准端口时，请在 Agent 环境中设置 MMP_SSH_PORT。</p>':''}
+          ${needService?'<p>服务操作要求以 root 运行 Agent 并使用默认的 xray 和 sing-box 单元。</p>':''}
+          ${needSSH?'<p>手动 SSH 需要可读取的 Ed25519 主机公钥。使用非标准端口时，请在 Agent 环境中设置 MMP_SSH_PORT。</p>':''}
         </details>`:''}
       <div class="between"><h3>IPv4 入站规则</h3><span class="muted">UFW · ${label({active:'已启用',inactive:'未启用'},s.ufw)}</span></div>
       ${addresses.length ? `<label>本机目标地址<select aria-label="本机 IPv4 地址">
@@ -112,7 +201,7 @@ export function manageVPS(server) {
           ${addresses.map(a=>`<option ${a===address?'selected':''}>${esc(a)}</option>`).join('')}
         </select></label>` : '<p class="muted">未找到可选择的本机 IPv4，请检查网卡配置。</p>'}
       ${s.ufw!=='active'?'<p class="muted">请在 VPS 核对 UFW 的安装与启用状态。面板不会自动启用或重置防火墙。</p>':''}
-      ${s.lock ? `<details class="vps-note muted"><summary>UFW 只读 · 如何允许管理</summary>
+      ${p.firewall===false?'<p class="muted">防火墙写入已在 Agent 权限中关闭，现有规则继续生效。</p>':s.lock ? `<details class="vps-note muted"><summary>UFW 只读 · 如何允许管理</summary>
         ${s.lock==='transport'?'<p>请先将完整管理 Agent 的主控地址改为 HTTPS 或本机回环 IP。</p>':''}
         <p>确认保留 SSH 访问通道后，为以 root 运行的完整管理 Agent 配置环境变量 <code>MMP_ALLOW_UFW=1</code>，再重启该 Agent。标准安装可在 <code>/etc/mmpanel-agent.env</code> 中另起一行追加，保留原有令牌。</p>
         </details>` : ''}
@@ -124,6 +213,7 @@ export function manageVPS(server) {
       get('a').onclick=()=>box.close()
       if (get('select')) get('select').onchange=e=>refresh(e.target.value)
       button('[data-refresh]',()=>refresh())
+      button('[data-permissions]',permissions)
       button('[data-agent-terminal]',()=>terminal({agentUser:s.agent_terminal_user,ref:s.agent_terminal_ref},data.totp))
       button('[data-terminal]',()=>terminal(s.terminal,data.totp))
       for(const b of content.querySelectorAll('[data-operation]')) b.onclick=()=>{
@@ -138,7 +228,8 @@ export function manageVPS(server) {
       }
     } catch(e) {
       if (!active()) return
-      paint('<div class="between"><p>暂时无法获取 VPS 状态</p><button data-refresh>重新读取</button></div>')
+      paint(`<div class="between"><p>暂时无法获取 VPS 状态</p>${permissionsButton}<button data-refresh>重新读取</button></div>`)
+      button('[data-permissions]',permissions)
       error.textContent=e.message
       button('[data-refresh]',()=>refresh(''))
     }
@@ -358,5 +449,5 @@ export function manageVPS(server) {
     get('form')?.reset()
     content.replaceChildren()
   },{once:true})
-  return refresh('')
+  return initial==='permissions'?permissions():refresh('')
 }

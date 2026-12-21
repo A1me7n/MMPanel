@@ -13,10 +13,11 @@ import (
 )
 
 type agentUpdatePlan struct {
-	id      string
-	session [32]byte
-	expires time.Time
-	want    update.Image
+	id                 string
+	permissionRevision string
+	session            [32]byte
+	expires            time.Time
+	want               update.Image
 }
 
 type agentJob struct {
@@ -66,6 +67,14 @@ func (a *API) hAgentUpdate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "需要支持在线升级的 Linux 完整管理 Agent 和安全连接")
 		return
 	}
+	permissions, ok := a.readAgentPermissions(w, id)
+	if !ok {
+		return
+	}
+	if !permissions.Upgrade {
+		writeErr(w, 403, "此 VPS 已关闭 Agent 升级权限")
+		return
+	}
 	if !c.upgradeMu.TryLock() {
 		writeErr(w, 409, "正在检查此 Agent，请稍候")
 		return
@@ -92,7 +101,7 @@ func (a *API) hAgentUpdate(w http.ResponseWriter, r *http.Request) {
 		want := update.Image{Version: rel.Version, Digest: rel.Digest}
 		reply := map[string]any{"ok": true, "available": true, "image": want, "arch": c.ops.Arch, "current": c.version}
 		if secure {
-			c.upgradePlan = &agentUpdatePlan{id: rand.Text(), session: firewallSession(r), expires: time.Now().Add(3 * time.Minute), want: want}
+			c.upgradePlan = &agentUpdatePlan{id: rand.Text(), session: firewallSession(r), expires: time.Now().Add(3 * time.Minute), want: want, permissionRevision: permissions.Revision}
 			reply["id"], reply["totp"] = c.upgradePlan.id, a.totpEnabled()
 		}
 		writeJSON(w, reply)
@@ -103,7 +112,7 @@ func (a *API) hAgentUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plan := c.upgradePlan
-	if plan == nil || plan.id != req.ID || plan.session != firewallSession(r) || time.Now().After(plan.expires) {
+	if plan == nil || plan.permissionRevision != permissions.Revision || plan.id != req.ID || plan.session != firewallSession(r) || time.Now().After(plan.expires) {
 		writeErr(w, 409, "版本确认已过期，请重新检查此 Agent")
 		return
 	}
@@ -111,19 +120,29 @@ func (a *API) hAgentUpdate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	a.queueAgentUpdate(w, r, c, who, plan.want.Version, c.ops.Arch, "downloading", func() (string, string) {
+	a.queueAgentUpdate(w, r, c, plan.permissionRevision, who, plan.want.Version, c.ops.Arch, "downloading", func() (string, string) {
 		return a.executeAgentUpdate(c, plan.want), ""
 	})
 }
 
 // Called with c.upgradeMu held. Both update paths must serialize with deployments
 // and controller updates, even if the administrator closes the browser tab.
-func (a *API) queueAgentUpdate(w http.ResponseWriter, r *http.Request, c *agentConn, who, version, method, initial string, run func() (string, string)) {
+func (a *API) queueAgentUpdate(w http.ResponseWriter, r *http.Request, c *agentConn, permissionRevision, who, version, method, initial string, run func() (string, string)) {
 	id := c.srvID
 	key, _ := a.deployments.LoadOrStore(id, &sync.Mutex{})
 	lock := key.(*sync.Mutex)
 	if !lock.TryLock() {
 		writeErr(w, 409, "正在部署或管理这台服务器，完成后再试")
+		return
+	}
+	p, ok := a.readAgentPermissions(w, id)
+	if !ok {
+		lock.Unlock()
+		return
+	}
+	if !p.Upgrade || p.Revision != permissionRevision {
+		lock.Unlock()
+		writeErr(w, 409, "Agent 权限已变化，请重新检查")
 		return
 	}
 	if a.hub.Get(id) != c || r.Context().Err() != nil || !a.writes.TryRLock() {

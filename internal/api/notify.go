@@ -1,34 +1,15 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
-)
 
-// tgNotify 发 Telegram 通知（没配置则静默）
-func (a *API) tgNotify(text string) {
-	token := a.st.GetSetting("tg_bot_token")
-	chat := a.st.GetSetting("tg_chat_id")
-	if token == "" || chat == "" {
-		return
-	}
-	payload, _ := json.Marshal(map[string]any{"chat_id": chat, "text": text, "disable_web_page_preview": true})
-	req, err := http.NewRequest("POST", fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", token), bytes.NewReader(payload))
-	if err != nil {
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	cl := &http.Client{Timeout: 15 * time.Second}
-	resp, err := cl.Do(req)
-	if err == nil {
-		_ = resp.Body.Close()
-	}
-}
+	"mmpanel/internal/store"
+)
 
 func (a *API) hGetSettings(w http.ResponseWriter, r *http.Request) {
 	limits := a.resourceLimits()
@@ -88,7 +69,14 @@ func (a *API) hSetSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := a.st.SetSettings(updates); err != nil {
+	var event store.SecurityEvent
+	for _, key := range []string{"tg_bot_token", "tg_chat_id", "webhook_url"} {
+		if value, ok := updates[key]; ok && value != a.st.GetSetting(key) {
+			event = requestEvent(r, "notification_channels", "系统通知设置")
+			break
+		}
+	}
+	if err := a.st.SetSettingsWithAudit(updates, event); err != nil {
 		writeErr(w, 500, "保存设置失败")
 		return
 	}
@@ -100,15 +88,22 @@ func (a *API) hTestNotify(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "还没配置 Telegram bot token / chat id")
 		return
 	}
-	a.tgNotify("✅ MMPanel 测试消息：通知已接通")
-	writeJSON(w, map[string]any{"ok": true})
+	for _, target := range a.alertTargets(alertChannels{}) {
+		if target.kind == "telegram" && a.sendAlert(r.Context(), target, "渠道测试", "✅ MMPanel 测试消息：通知已接通") {
+			writeJSON(w, map[string]any{"ok": true})
+			return
+		}
+	}
+	writeErr(w, 502, "Telegram 未确认接收，请核对已保存的配置")
 }
 
 // certExpiryLoop 每天检查一次证书到期
 func (a *API) certExpiryLoop() {
 	check := func() {
+		a.taskBegin("expiry", time.Now().Add(24*time.Hour))
 		list, err := a.renewalEntries(0)
 		if err != nil {
+			a.taskDone("expiry", "读取证书失败", true)
 			return
 		}
 		now := time.Now().Unix()
@@ -121,6 +116,7 @@ func (a *API) certExpiryLoop() {
 				a.notify(fmt.Sprintf("⚠️ MMPanel 证书「%s」%s，请检查证书管理中的续期状态", c.Name, remaining))
 			}
 		}
+		a.taskDone("expiry", fmt.Sprintf("本轮已检查 %d 张证书", len(list)), false)
 	}
 	check()
 	t := time.NewTicker(24 * time.Hour)

@@ -242,7 +242,7 @@ func (a *API) hBatchInbounds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ids, err := a.st.CreateBatchInbounds(id, items, func(address string, existing []store.Inbound) bool {
-		return revision(address, existing) == d.SourceHash
+		return revision(address, existing) == plan.draftHash
 	})
 	switch {
 	case errors.Is(err, store.ErrBatchChanged), errors.Is(err, sql.ErrNoRows):

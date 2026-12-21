@@ -1,4 +1,5 @@
 import { api, esc, icon, modal } from './ui.js'
+import { checkDeployment, preflightSummary } from './deployment-review.js'
 import {
   profiles, portProtocol, proposedPort, conflict, suggestedCert, protocols, core, maxPort,
   modesFor, transportsFor, transportName, securityName,
@@ -147,6 +148,7 @@ export async function saveGroup(group, request = api) {
 export function prepareReview(group, servers, plans) {
   group.selected = false
   group.review = null
+  group.preflight = null
   if (!group.ids || group.done) return
   const live = servers.find(s => s.id === group.server.id)
   const plan = plans.find(p => p.server_id === group.server.id)
@@ -160,11 +162,28 @@ export function prepareReview(group, servers, plans) {
     : live.monitor_only ? '当前为仅监控模式'
     : !live.online ? '服务器离线，恢复连接后请重新复核'
     : address(live) !== address(group.server) ? '节点地址已变化，请回节点列表复核'
-    : plan.blocked ? '配置有误，请在节点列表修正'
     : plan.status === 'deploying' ? '该服务器正在部署，请稍后重新复核'
+    : plan.task || plan.status === 'unconfirmed' ? '部署结果待核对，请等待回执或在节点列表查询任务'
+    : plan.blocked ? '配置有误，请在节点列表修正'
     : !group.ids.every((id, i) => plan.changes?.some(c => c.id === id && c.kind === 'added' && c.name === group.rows[i].name.trim()))
       ? '本批节点已变化或已被部署，请回节点列表核对' : ''
   group.selected = !group.blocked && !group.excluded && !plan?.changes?.some(c => !group.ids.includes(c.id))
+}
+
+export async function preflightGroup(group, request = api) {
+  if (!group.review || group.done || group.blocked) return
+  const plan = group.review
+  try {
+    const report = await checkDeployment(group.server.id, plan.draft_version, request)
+    if (group.review !== plan) return
+    group.preflight = report
+    if (report.blocked) group.blocked = '请处理预检问题后重新复核'
+    if (report.blocked || report.checks.some(c => c.state !== 'pass')) group.selected = false
+  } catch (e) {
+    if (group.review !== plan) return
+    group.blocked = e.message
+    group.selected = false
+  }
 }
 
 export async function deployGroup(group, request = api) {
@@ -176,6 +195,7 @@ export async function deployGroup(group, request = api) {
   try {
     const result = await request(`/api/servers/${group.server.id}/deploy?version=${encodeURIComponent(group.attempt)}`, { method: 'POST' })
     if (result.version !== group.attempt) throw Error('部署回执版本不符，请重新核对')
+    group.taskID = result.task_id
     group.done = group.attempt
   } catch (e) {
     group.deployError = e.message
@@ -371,10 +391,12 @@ export function batchWizard(ctx, current) {
     return `<article class="nb-vps">
       <div class="between">${serverTitle(g.server)}<span class="tag nd-chip ${g.done ? 'synced' : message ? 'failed' : 'pending'}">${state}</span></div>
       ${message ? `<p class="nd-notice nd-error">${esc(message)}</p>` : ''}
-      ${g.done ? `<code>已部署 · ${esc(g.done)}</code>` : `
+      ${g.done ? `<code>已部署 · ${esc(g.done)}</code>${g.taskID ? `<small>任务 · ${esc(g.taskID)}</small>` : ''}` : `
         ${g.blocked ? `<p class="nd-notice">${esc(g.blocked)}</p>` : ''}
         ${plan ? `<small>上次部署 ${esc(plan.applied_version || '暂无记录')} → 当前草稿 ${esc(plan.draft_version)} · 启用 ${plan.enabled_count} 条</small>
           ${plan.warning ? `<p class="nd-notice">${esc(plan.warning)}</p>` : ''}
+          ${plan.task ? `<p class="nd-notice">任务 · ${esc(plan.task.id)} · 版本 ${esc(plan.task.version)}</p>` : ''}
+          ${preflightSummary(g.preflight)}
           ${!plan.applied_version ? '<p class="nd-notice">首次部署，现有远端配置可能被覆盖。</p>' : ''}
           ${plan.changes?.some(c => !g.ids.includes(c.id)) ? '<p class="nb-prior">还有本批以外的变更，请逐项核对后手动勾选。</p>' : ''}
           ${changes(plan, g.ids)}
@@ -439,6 +461,13 @@ export function batchWizard(ctx, current) {
       render(false)
       const [live, plans] = await Promise.all([api('/api/monitor'), api('/api/deployments')])
       for (const g of groups) prepareReview(g, live.data || [], plans.data || [])
+      const checking = ready()
+      for (const [i, g] of checking.entries()) {
+        if (!active()) return
+        progress = `只读预检 ${i+1}/${checking.length} · ${g.server.name}`
+        render(false)
+        await preflightGroup(g)
+      }
     } catch (e) {
       readError = e.message
     } finally {

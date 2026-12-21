@@ -7,12 +7,12 @@ import (
 	"time"
 )
 
-const subColumns = "id,name,token,inbound_ids,traffic_limit,expire_at,used,created_at,deployed_only,template_id,import_ids,imports_only,source_ids"
+const subColumns = "id,name,token,inbound_ids,traffic_limit,expire_at,used,created_at,deployed_only,template_id,import_ids,imports_only,source_ids,paused,strategy,alerts"
 const selectSub = "SELECT " + subColumns + " FROM subscriptions"
 
 func scanSub(row interface{ Scan(...any) error }) (*Subscription, error) {
 	var x Subscription
-	err := row.Scan(&x.ID, &x.Name, &x.Token, &x.InboundIDs, &x.TrafficLimit, &x.ExpireAt, &x.Used, &x.CreatedAt, &x.DeployedOnly, &x.TemplateID, &x.ImportIDs, &x.ImportsOnly, &x.SourceIDs)
+	err := row.Scan(&x.ID, &x.Name, &x.Token, &x.InboundIDs, &x.TrafficLimit, &x.ExpireAt, &x.Used, &x.CreatedAt, &x.DeployedOnly, &x.TemplateID, &x.ImportIDs, &x.ImportsOnly, &x.SourceIDs, &x.Paused, &x.Strategy, &x.Alerts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -81,5 +81,21 @@ func (s *Store) UpdateSub(x *Subscription) error {
 }
 
 func (s *Store) RotateSub(id int64) (*Subscription, error) {
-	return scanSub(s.db.QueryRow("UPDATE subscriptions SET token=? WHERE id=? RETURNING "+subColumns, randHex(24), id))
+	return s.RotateSubWithAudit(id, SecurityEvent{})
+}
+
+func (s *Store) RotateSubWithAudit(id int64, event SecurityEvent) (*Subscription, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	sub, err := scanSub(tx.QueryRow("UPDATE subscriptions SET token=? WHERE id=? RETURNING "+subColumns, randHex(24), id))
+	if err != nil || sub == nil {
+		return nil, err
+	}
+	if err = commitWithAudit(tx, event); err != nil {
+		return nil, err
+	}
+	return sub, nil
 }

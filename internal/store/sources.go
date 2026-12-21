@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 )
@@ -9,6 +10,7 @@ import (
 // SubscriptionSource URLs contain authentication tokens. They only ever leave
 // storage for the restricted fetcher or a database backup.
 type SubscriptionSource struct {
+	SourceMetadata
 	ID            int64  `json:"id"`
 	Name          string `json:"name"`
 	URL           string `json:"-"`
@@ -28,21 +30,27 @@ type SourceNode struct {
 	Name        string
 	Link        string `json:"-"`
 	Fingerprint string `json:"-"`
+	Disabled    bool
 }
 
 var ErrDuplicateSource = errors.New("duplicate source")
 var ErrSourceChanged = errors.New("source changed")
 
 const sourceSelect = `SELECT id,name,url,enabled,interval_hours,last_try,last_success,next_refresh,skipped,failures,error,
+	coalesce((SELECT value FROM settings WHERE key='source_meta:'||s.id),'{}'),
 	(SELECT count(*) FROM imported_nodes n WHERE n.source_id=s.id) FROM subscription_sources s`
 
 func scanSource(row interface{ Scan(...any) error }) (*SubscriptionSource, error) {
 	var x SubscriptionSource
-	err := row.Scan(&x.ID, &x.Name, &x.URL, &x.Enabled, &x.IntervalHours, &x.LastTry, &x.LastSuccess, &x.NextRefresh, &x.Skipped, &x.Failures, &x.Error, &x.Count)
+	var meta string
+	err := row.Scan(&x.ID, &x.Name, &x.URL, &x.Enabled, &x.IntervalHours, &x.LastTry, &x.LastSuccess, &x.NextRefresh, &x.Skipped, &x.Failures, &x.Error, &meta, &x.Count)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(meta), &x.SourceMetadata); err != nil {
 		return nil, err
 	}
 	return &x, nil
@@ -93,6 +101,10 @@ func (s *Store) SaveSource(x *SubscriptionSource, nodes []SourceNode) error {
 			return err
 		}
 	}
+	meta, err := saveSourceMetadata(tx, id, x, nodes)
+	if err != nil {
+		return err
+	}
 	row := tx.QueryRow(`UPDATE subscription_sources SET name=?,url=?,enabled=?,interval_hours=?,last_try=?,last_success=?,
 		next_refresh=?,skipped=?,failures=?,error=? WHERE id=? RETURNING id`, x.Name, x.URL, x.Enabled, x.IntervalHours, x.LastTry, x.LastSuccess, x.NextRefresh, x.Skipped, x.Failures, x.Error, id)
 	if err = row.Scan(&id); err != nil {
@@ -107,7 +119,7 @@ func (s *Store) SaveSource(x *SubscriptionSource, nodes []SourceNode) error {
 			// and manually imported links have independent lifecycles.
 			key := fmt.Sprintf("src:%d:%s", id, n.Fingerprint)
 			if n.ID == 0 {
-				_, err = tx.Exec(`INSERT INTO imported_nodes(name,link,fingerprint,source_id,source_pos) VALUES(?,?,?,?,?)`, n.Name, n.Link, key, id, pos)
+				_, err = tx.Exec(`INSERT INTO imported_nodes(name,link,fingerprint,source_id,source_pos,enabled) VALUES(?,?,?,?,?,?)`, n.Name, n.Link, key, id, pos, !n.Disabled)
 			} else {
 				var result sql.Result
 				result, err = tx.Exec(`UPDATE imported_nodes SET name=?,link=?,fingerprint=?,source_pos=? WHERE source_id=? AND id=? AND source_pos=-1`, n.Name, n.Link, key, pos, id, n.ID)
@@ -129,6 +141,7 @@ func (s *Store) SaveSource(x *SubscriptionSource, nodes []SourceNode) error {
 		return err
 	}
 	x.ID = id
+	x.SourceMetadata = meta
 	if nodes != nil {
 		x.Count = len(nodes)
 	}
@@ -148,6 +161,9 @@ func (s *Store) DeleteSource(id int64) error {
 		return err
 	}
 	if _, err = tx.Exec("DELETE FROM subscription_sources WHERE id=?", id); err != nil {
+		return err
+	}
+	if err := deleteSourceMetadata(tx, id); err != nil {
 		return err
 	}
 	return tx.Commit()

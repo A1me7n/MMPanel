@@ -1,4 +1,10 @@
 const icons = {
+  home:'M3 10 12 3l9 7v11h-6v-7H9v7H3z',
+  tasks:'M7 5H4v16h16V5h-3M8 3h8v4H8zM8 14l3 3 5-6',
+  costs:'M3 6h18v14H3zM3 6l14-3v3m4 5h-6v4h6',
+  quality:'M4 19v-2m5 2v-6m5 6V9m5 10V5',
+  components:'M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5m-9 5v10M8 5l9 5',
+  files:'M2 5h7l2 3h11v12H2z',
   watches:'M2 12h5l3-8 4 16 3-8h5',
   agentops:'M3 4h18v16H3zM7 9l3 3-3 3m6 0h4',
   domains:'M22 12A10 10 0 1 1 2 12a10 10 0 1 1 20 0M2 12h20M12 2a16 16 0 0 0 0 20 16 16 0 0 0 0-20z',
@@ -12,6 +18,7 @@ const icons = {
   traffic:'M4 20h16M6 16v-5m6 5V4m6 12V8',
   logs:'M3 4h18v16H3zM6 9l3 3-3 3m6 0h5',
   certs:'M12 2l8 3v6q0 7-8 11-8-4-8-11V5zM8 11l3 3 5-5',
+  security:'M12 2l8 3v6q0 7-8 11-8-4-8-11V5z M9 11a3 3 0 1 1 6 0a3 3 0 1 1-6 0 M12 14v3',
   updates:'M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
   settings:'M4 6h9m4 0h3M4 12h3m4 0h9M4 18h9m4 0h3M13 4v4m-2 2v4m2 2v4',
   logout:'M10 4H4v16h6m-1-8h12m-4-4 4 4-4 4',
@@ -72,6 +79,10 @@ export function modal(title, html) {
     box.dataset.clearsSecrets='1'
     box.addEventListener('close',()=>{
       if (box.open) return
+      if(box.querySelector('.file-editor,.file-tail')){
+        box.replaceChildren()
+        return
+      }
       for (const field of box.querySelectorAll('input[type=password],input[type=file],input[autocomplete=one-time-code]')) {
         field.value=''
         if (field.type!=='file') field.removeAttribute('value')

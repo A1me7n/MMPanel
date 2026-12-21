@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -37,11 +38,14 @@ type API struct {
 	writes           sync.RWMutex
 	bindingsMu       sync.Mutex
 	backupMu         sync.Mutex
+	scheduled        scheduledBackupRuntime
 	OnReady          func() error // set before ServePanel for a trial boot
 	updating         atomic.Bool
 	checking         atomic.Bool
 	sources          sourceRuntime
 	diagnostics      diagnosticGate
+	line             lineRuntime
+	tasks            taskRuntime
 	terminals        diagnosticGate
 	watch            watchRuntime
 	subscriptionHost atomic.Pointer[subscriptionHost]
@@ -65,11 +69,15 @@ func New(st *store.Store, dbPath string) *API {
 	a.routes()
 	go a.sourceLoop()
 	go a.trafficLoop()
+	go a.alertRetryLoop()
 	go a.resourceAlertLoop()
 	go a.certExpiryLoop()
 	go a.acmeRenewLoop()
 	go a.watchLoop()
 	go a.agentQualityLoop()
+	go a.loginAlertLoop()
+	go a.scheduledBackupLoop()
+	go a.lineLoop()
 	return a
 }
 
@@ -92,17 +100,22 @@ func (a *API) applyTraffic(serverID int64, tr map[string]map[string]int64) {
 func (a *API) trafficLoop() {
 	t := time.NewTicker(60 * time.Second)
 	for range t.C {
+		a.taskBegin("traffic", time.Now().Add(time.Minute))
+		success, failures := 0, 0
 		for id, c := range a.hub.snapshot() {
 			if c.readOnly() {
 				continue
 			}
 			r, err := c.traffic()
 			if err != nil {
+				failures++
 				continue
 			}
+			success++
 			a.applyTraffic(id, r.Traffic)
 		}
 		a.enforceUsers()
+		a.taskDone("traffic", fmt.Sprintf("本轮成功 %d 台，失败 %d 台", success, failures), failures > 0)
 	}
 }
 
@@ -123,6 +136,9 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if h := a.subscriptionHost.Load(); h != nil && h.matches(r) && !strings.HasPrefix(r.URL.Path, "/sub/") {
 		http.NotFound(w, r)
+		return
+	}
+	if !a.enforceAllowlist(w, r) {
 		return
 	}
 	// Let in-flight administrative writes finish before scheduling a restart.
@@ -154,21 +170,12 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 func (a *API) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		tok := ""
-		if c, err := r.Cookie("mmp_s"); err == nil {
-			tok = c.Value
-		}
-		if tok == "" {
-			h := r.Header.Get("Authorization")
-			if strings.HasPrefix(h, "Bearer ") {
-				tok = strings.TrimPrefix(h, "Bearer ")
-			}
-		}
-		if _, ok := a.st.CheckSession(tok); !ok {
+		name, ok := a.st.ActiveAdmin(sessionToken(r))
+		if !ok {
 			writeErr(w, http.StatusUnauthorized, "未登录")
 			return
 		}
-		next(w, r)
+		next(w, r.WithContext(context.WithValue(r.Context(), actorKey{}, name)))
 	}
 }
 
@@ -186,6 +193,19 @@ func (a *API) routes() {
 	a.registerVPSRoutes(m)
 	a.registerWatchRoutes(m)
 	a.registerAgentOps(m)
+	a.registerAllowlist(m)
+	a.registerSecurityCenter(m)
+	a.registerScheduledBackups(m)
+	a.registerDelivery(m)
+	a.registerLines(m)
+	a.registerTasks(m)
+	a.registerCostRoutes(m)
+	a.registerComponents(m)
+	m.HandleFunc("GET /api/servers/{id}/files", a.auth(a.hAgentFiles))
+	m.HandleFunc("POST /api/servers/{id}/files", a.auth(a.hAgentFiles))
+	m.HandleFunc("POST /api/servers/{id}/deployment-task", a.auth(a.hDeploymentTask))
+	m.HandleFunc("POST /api/servers/{id}/deployment-restore", a.auth(a.hDeploymentRestore))
+	m.HandleFunc("POST /api/servers/{id}/deployment-check", a.auth(a.hDeploymentPreflight))
 	m.Handle("POST /api/monitor/locate", a.auth(http.NewCrossOriginProtection().Handler(http.HandlerFunc(a.hLocateFleet)).ServeHTTP))
 	m.HandleFunc("POST /api/login", a.hLogin)
 	m.HandleFunc("POST /api/logout", a.hLogout)
@@ -293,11 +313,7 @@ func idParam(r *http.Request) int64 {
 // ---------------- 认证 ----------------
 
 func (a *API) recordLoginFailure(ip, username, detail string) {
-	a.st.AddSecurityEvent(ip, "login_fail", username, detail)
-	if a.st.CountRecentLoginFail(ip, time.Now().Unix()-600) >= 5 {
-		a.st.BanIP(ip, "10 分钟内登录失败 5 次", 600)
-		a.notify("🚫 MMPanel: IP " + ip + " 登录失败过多，已封禁 10 分钟")
-	}
+	_ = a.st.RecordLoginFailure(ip, username, detail)
 }
 
 func (a *API) hLogin(w http.ResponseWriter, r *http.Request) {
@@ -335,7 +351,7 @@ func (a *API) hLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	tok, err := a.st.CreateVerifiedSession(login)
+	tok, err := a.st.CreateBrowserSession(login, ip, sessionDevice(r.UserAgent()))
 	if errors.Is(err, store.ErrLoginChanged) {
 		writeErr(w, 401, err.Error())
 		return
@@ -344,7 +360,6 @@ func (a *API) hLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "创建会话失败")
 		return
 	}
-	a.st.AddSecurityEvent(ip, "login_ok", req.Username, "")
 	http.SetCookie(w, &http.Cookie{Name: "mmp_s", Value: tok, Path: "/", HttpOnly: true, Secure: r.TLS != nil || isTunnelRequest(r), SameSite: http.SameSiteLaxMode, MaxAge: 7 * 86400})
 	writeJSON(w, map[string]any{"ok": true, "username": req.Username})
 }
@@ -375,7 +390,7 @@ func (a *API) hPassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "未登录")
 		return
 	}
-	if err := a.st.UpdatePassword(id, req.Old, req.New); err != nil {
+	if err := a.st.UpdatePasswordFrom(id, req.Old, req.New, clientIP(r)); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -398,7 +413,9 @@ func (a *API) hListServers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	online := a.hub.OnlineIDs()
+	disabled, policyErr := a.st.DisabledAgentUpgrades()
 	for i := range list {
+		list[i].UpgradeDisabled = policyErr != nil || disabled[list[i].ID]
 		if online[list[i].ID] {
 			list[i].Status = "online"
 		} else {
@@ -439,11 +456,13 @@ func (a *API) hDeleteServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.disconnect(idParam(r))
+	a.audit(r, "server_deleted", fmt.Sprintf("VPS %d", idParam(r)))
 	writeJSON(w, map[string]any{"ok": true})
 }
 
 func (a *API) hRotateToken(w http.ResponseWriter, r *http.Request) {
-	t, err := a.st.RotateToken(idParam(r))
+	event := requestEvent(r, "agent_token_rotated", fmt.Sprintf("VPS %d", idParam(r)))
+	t, err := a.st.RotateTokenWithAudit(idParam(r), event)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -530,6 +549,13 @@ func (a *API) serverConfig(serverID int64) (*deploymentPlan, error) {
 	var xspecs, sspecs []xray.InboundSpec
 	for _, in := range inputs.Inbounds {
 		sp := nodeSpec(in, inputs.Address)
+		for _, device := range inputs.Devices[in.ID] {
+			if plan.snapshot.DeviceIDs == nil {
+				plan.snapshot.DeviceIDs = map[int64][]int64{}
+			}
+			plan.snapshot.DeviceIDs[in.ID] = append(plan.snapshot.DeviceIDs[in.ID], device.ID)
+			sp.Clients = append(sp.Clients, xray.Client{UUID: device.UUID, Password: device.Password, Email: fmt.Sprintf("device-%d@mmpanel", device.ID)})
+		}
 		if in.Protocol != "wireguard" {
 			for _, u := range inputs.Users[in.ID] {
 				sp.Clients = append(sp.Clients, xray.Client{UUID: u.UUID, Password: u.Password, Email: "u-" + u.Name + "@mmpanel"})
@@ -561,12 +587,16 @@ func (a *API) serverConfig(serverID int64) (*deploymentPlan, error) {
 	}
 	plan.external = buildExtProcs(inputs.Inbounds, specMap)
 	plan.config = xray.BuildConfig(xspecs)
+	// A renewal must not grant a newly added device access before review.
+	if len(plan.snapshot.DeviceIDs) > 0 {
+		plan.snapshot.SourceHash = revision(plan.snapshot.SourceHash, plan.snapshot.DeviceIDs)
+	}
 	plan.finalize()
 	return plan, nil
 }
 
-func (a *API) deployServer(serverID int64) (string, error) {
-	msg, _, err := a.deployVersion(serverID, "", false)
+func (a *API) deployServer(r *http.Request, serverID int64) (string, error) {
+	msg, _, err := a.deployVersion(r, serverID, "", false)
 	return msg, err
 }
 
@@ -870,10 +900,21 @@ func (a *API) hTrafficDaily(w http.ResponseWriter, r *http.Request) {
 			days = n
 		}
 	}
-	totals, _ := a.st.DailyTotals(days)
-	users, _ := a.st.TrafficByUser(days, 10)
-	inbounds, _ := a.st.TrafficByInbound(days, 10)
-	writeJSON(w, map[string]any{"ok": true, "days": days, "totals": totals, "users": users, "inbounds": inbounds})
+	var id int64
+	if raw := r.URL.Query().Get("server_id"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n <= 0 {
+			writeErr(w, 400, "服务器编号无效")
+			return
+		}
+		id = n
+	}
+	report, err := a.st.TrafficReport(days, id)
+	if err != nil {
+		writeErr(w, 500, "读取业务流量失败")
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "days": days, "server_id": id, "totals": report.Totals, "users": report.Users, "inbounds": report.Inbounds, "servers": report.Servers})
 }
 
 // ---------------- Agent ----------------
@@ -908,6 +949,12 @@ func (a *API) hAgentWS(w http.ResponseWriter, r *http.Request) {
 	}
 	ac := &agentConn{srvID: srv.ID, conn: conn, monitorOnly: hello.MonitorOnly, canDiagnose: hello.Diagnostics && !hello.MonitorOnly, pending: map[string]chan msgIn{}}
 	ac.canManageVPS = hello.VPSManagement && !hello.MonitorOnly
+	ac.files = hello.CanFiles && !hello.MonitorOnly && vpsScheme(r) != ""
+	ac.closed = make(chan struct{})
+	defer close(ac.closed)
+	ac.canPreflight = hello.CanPreflight && !hello.MonitorOnly
+	ac.canComponents = hello.Components && !hello.MonitorOnly
+	ac.canChangeComponents = ac.canComponents && hello.ComponentWrite && vpsScheme(r) != ""
 	if !ac.acceptAgentOps(hello) {
 		_ = conn.Close()
 		return
@@ -917,6 +964,9 @@ func (a *API) hAgentWS(w http.ResponseWriter, r *http.Request) {
 	conn.SetPongHandler(ac.receivePong)
 	first := a.hub.Get(srv.ID) == nil
 	a.hub.Set(ac)
+	if ac.canPreflight && hello.LastTask != nil {
+		a.reconcileDeployment(ac, *hello.LastTask)
+	}
 	_ = a.st.RecordAgentMode(srv.ID, hello.MonitorOnly)
 	a.st.MarkServer(srv.ID, true, hello.Version, false)
 	if first {
@@ -958,7 +1008,9 @@ func (a *API) hAgentWS(w http.ResponseWriter, r *http.Request) {
 			ac.dispatch(m)
 		case "result":
 			a.st.TouchServer(srv.ID)
-			ac.dispatch(m)
+			if !ac.dispatch(m) && strings.HasPrefix(m.ID, deploymentPrefix) {
+				a.reconcileDeployment(ac, AgentDeploymentResult{ID: m.ID, Version: m.Version, OK: m.OK, Msg: m.Msg})
+			}
 		case "traffic", "diagnostics", "vps":
 			ac.dispatch(m)
 		}

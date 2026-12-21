@@ -1,6 +1,14 @@
 dialog:has(.src-editor) { width:min(610px,94vw);overflow-wrap:anywhere }
 .src-editor .error:empty { display:none }
 .src-editor .grid2 { gap:12px }
+.src-rules fieldset { margin:0;padding:12px 15px 16px;gap:12px }
+.src-rules legend { font-weight:600;padding:0 6px }
+.src-rules summary,.src-rules .muted,.src-version summary { font-size:13px }
+.src-rules .warn { color:var(--red) }
+dialog:has(.src-history) { width:min(580px,94vw);overflow-wrap:anywhere }
+.src-version { border-top:1px solid var(--line);padding-top:14px;gap:8px }
+.src-version button { padding:6px 10px }
+.src-rules .src-preview li>div,.src-title small { min-width:0;overflow-wrap:anywhere }
 .src-editor [data-preview] { border-top:1px solid var(--line);padding-top:14px;gap:9px }
 .src-preview { margin:0;list-style:none;padding:0 12px;max-height:min(34svh,300px);overflow:auto;background:var(--soft);border-radius:10px }
 .src-preview li { display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;font-size:13px }

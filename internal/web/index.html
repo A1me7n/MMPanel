@@ -15,9 +15,17 @@
   <link rel="stylesheet" href="/assets/fleet.css">
   <link rel="stylesheet" href="/assets/watches.css">
   <link rel="stylesheet" href="/assets/agent-ops.css">
+  <link rel="stylesheet" href="/assets/security-center.css">
+  <link rel="stylesheet" href="/assets/delivery.css">
   <link rel="stylesheet" href="/assets/renewal.css">
   <link rel="stylesheet" href="/assets/updates.css">
   <link rel="stylesheet" href="/assets/sources.css">
+  <link rel="stylesheet" href="/assets/workspace.css">
+  <link rel="stylesheet" href="/assets/tasks.css">
+  <link rel="stylesheet" href="/assets/costs.css">
+  <link rel="stylesheet" href="/assets/components.css">
+  <link rel="stylesheet" href="/assets/files.css">
+  <link rel="stylesheet" href="/assets/lines.css">
   <script type="module" src="/assets/app.js"></script>
 </head>
 <body>
@@ -38,7 +46,9 @@
   <div id="shell" hidden>
     <div class="shade"></div>
     <aside class="rail">
-      <a class="brand" href="#/monitor"><img src="/assets/mark.svg" alt="">MMPanel</a>
+      <a class="brand" href="#/home"><img src="/assets/mark.svg" alt="">MMPanel</a>
+      <input id="nav-search" type="search" placeholder="搜索菜单    Ctrl K" aria-label="搜索菜单">
+      <small id="nav-empty" hidden>没有匹配的菜单</small>
       <nav aria-label="主菜单"></nav>
       <div class="account">
         <button id="password" title="修改密码"></button>

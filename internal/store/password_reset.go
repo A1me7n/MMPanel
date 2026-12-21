@@ -13,28 +13,50 @@ import (
 	"unicode/utf8"
 )
 
-// ResetLocalPassword is only for the local CLI. Never call Open here. It
-// creates databases and applies migrations, even when the path is a typo or
-// the operator is using a newer standalone binary to recover an older panel.
-func ResetLocalPassword(path, username string, prompt func(string) ([]byte, error)) error {
+type localMaintenanceDB struct {
+	*sql.DB
+	path     string
+	original os.FileInfo
+}
+
+// Never use Open for local CLI recovery. It creates databases and applies
+// migrations even for a typo or when recovering an older panel.
+func openLocalMaintenanceDB(path string) (*localMaintenanceDB, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	fi, err := os.Lstat(absolute)
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
-		return errors.New("未找到已有的 MMPanel 数据库，请用 --data 指定主控数据目录")
+		return nil, errors.New("未找到已有的 MMPanel 数据库，请用 --data 指定主控数据目录")
 	}
 	if !ownsPasswordDatabase(fi) {
-		return errors.New("请使用数据库所属的系统账号执行重置，标准安装使用 sudo -u mmpanel")
+		return nil, errors.New("请使用数据库所属的系统账号执行操作，标准安装使用 sudo -u mmpanel")
 	}
 	uri := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(absolute), "/"), RawQuery: "mode=rw&_pragma=busy_timeout(5000)&_pragma=trusted_schema(OFF)&_txlock=immediate"}
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	return &localMaintenanceDB{db, absolute, fi}, nil
+}
+
+func (db *localMaintenanceDB) verify() error {
+	current, err := os.Lstat(db.path)
+	if err != nil || !os.SameFile(db.original, current) || !ownsPasswordDatabase(current) {
+		return errors.New("数据库文件已变化，请重新核对后再操作")
+	}
+	return nil
+}
+
+// ResetLocalPassword is only for the local CLI.
+func ResetLocalPassword(path, username string, prompt func(string) ([]byte, error)) error {
+	db, err := openLocalMaintenanceDB(path)
+	if err != nil {
 		return err
 	}
 	defer db.Close()
-	db.SetMaxOpenConns(1)
 	if err := checkResetAllowed(db); err != nil {
 		return err
 	}
@@ -65,12 +87,11 @@ func ResetLocalPassword(path, username string, prompt func(string) ([]byte, erro
 	if !utf8.Valid(password) || utf8.RuneCount(password) < 6 || len(bytes.TrimSpace(password)) == 0 || bytes.ContainsAny(password, "\x00\r\n") {
 		return errors.New("新密码至少 6 个字符，不能全为空白或包含换行、空字符")
 	}
-	current, err := os.Lstat(absolute)
-	if err != nil || !os.SameFile(fi, current) || !ownsPasswordDatabase(current) {
-		return errors.New("数据库文件已变化，请重新核对后再操作")
+	if err := db.verify(); err != nil {
+		return err
 	}
-	s := &Store{db: db}
-	return s.changePassword(login, password, name)
+	s := &Store{db: db.DB}
+	return s.changePassword(login, password, name, "local")
 }
 
 func checkResetAllowed(q interface{ QueryRow(string, ...any) *sql.Row }) error {

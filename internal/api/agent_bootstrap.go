@@ -22,10 +22,11 @@ import (
 // Old Agents do not implement agent-upgrade. Their first migration is an
 // explicit, pinned SSH operation on an already connected managed server.
 type agentBootstrapPlan struct {
-	id, address string
-	ip          netip.Addr
-	session     [32]byte
-	expires     time.Time
+	permissionRevision string
+	id, address        string
+	ip                 netip.Addr
+	session            [32]byte
+	expires            time.Time
 }
 
 type bootstrapRuntime struct {
@@ -91,6 +92,14 @@ func (a *API) hBootstrapAgent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "首次升级仅适用于在线、完整管理且低于 0.21.0 的旧版 Agent")
 		return
 	}
+	permissions, ok := a.readAgentPermissions(w, id)
+	if !ok {
+		return
+	}
+	if !permissions.Upgrade {
+		writeErr(w, 403, "此 VPS 已关闭 Agent 升级权限")
+		return
+	}
 	if !c.upgradeMu.TryLock() {
 		writeErr(w, 409, "正在核对此 Agent，请稍候")
 		return
@@ -122,7 +131,7 @@ func (a *API) hBootstrapAgent(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 409, "请先为 VPS 登记直连公网 IP 或域名，不能使用内网、本机或含非公网解析的地址")
 			return
 		}
-		plan := &agentBootstrapPlan{id: rand.Text(), address: s.Address, ip: ip, session: firewallSession(r), expires: time.Now().Add(3 * time.Minute)}
+		plan := &agentBootstrapPlan{id: rand.Text(), address: s.Address, ip: ip, session: firewallSession(r), expires: time.Now().Add(3 * time.Minute), permissionRevision: permissions.Revision}
 		c.bootstrapPlan = plan
 		arch := ""
 		if runtime.GOOS == "linux" {
@@ -139,7 +148,7 @@ func (a *API) hBootstrapAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plan := c.bootstrapPlan
-	if plan == nil || q.ID != plan.id || plan.session != firewallSession(r) || time.Now().After(plan.expires) || plan.address != s.Address {
+	if plan == nil || plan.permissionRevision != permissions.Revision || q.ID != plan.id || plan.session != firewallSession(r) || time.Now().After(plan.expires) || plan.address != s.Address {
 		writeErr(w, 409, "升级预览已过期或地址发生变化，请重新检查")
 		return
 	}
@@ -164,7 +173,7 @@ func (a *API) hBootstrapAgent(w http.ResponseWriter, r *http.Request) {
 	nonce := fmt.Sprintf("%x", seed)
 	task := bootstrapTask{before: c, address: s.Address, target: netip.AddrPortFrom(plan.ip, uint16(endpoint.Port)), fingerprint: endpoint.Fingerprint,
 		nonce: nonce, proof: bootstrapProof(nonce, s.Token)}
-	a.queueAgentUpdate(w, r, c, who, Version, "SSH 首次升级", "connecting", func() (string, string) {
+	a.queueAgentUpdate(w, r, c, plan.permissionRevision, who, Version, "SSH 首次升级", "connecting", func() (string, string) {
 		return a.executeBootstrap(task, auth)
 	})
 }

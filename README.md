@@ -1,10 +1,25 @@
-# MMPanel · 0.21.1
+# MMPanel · v0.23.0
+
+**[正式版与更新说明](https://github.com/A1me7n/MMPanel/releases/tag/v0.23.0)**　Linux 单文件安装包适用于 systemd 主机。按架构下载 [AMD64 / x86_64](https://github.com/A1me7n/MMPanel/releases/download/v0.23.0/MMPanel-install-linux-amd64.sh) 或 [ARM64 / aarch64](https://github.com/A1me7n/MMPanel/releases/download/v0.23.0/MMPanel-install-linux-arm64.sh)，[核对 SHA-256 后安装](docs/install.md#单文件离线包)。
+
+**[工作台与常用操作](docs/workspace.md)**　登录后查看 VPS、业务流量、待处理事项和最近部署。按 Ctrl+K 搜索菜单。[任务中心](docs/tasks.md)集中显示十类任务、下次执行时间和通知投递结果。完整清单见[本轮开发任务](docs/work-plan.md)。
+
+| 模块 | 新增功能 |
+| --- | --- |
+| 节点 | [部署前检查、超时核对和历史草稿](docs/deployment-history.md)，[批量和定时测试、线路趋势、客户端选路](docs/line-quality.md) |
+| 订阅 | [独立设备、下载记录、暂停和异常访问提醒](docs/devices.md)，[外部来源用量、过滤、命名与历史恢复](docs/source-management.md) |
+| 备份 | [每日加密备份、本机轮换和可选 Cloudflare R2](docs/scheduled-backups.md)，支持下载、解密和恢复预检 |
+| VPS | [专用目录文件管理](docs/vps.md#文件管理)、[Xray 与 sing-box 组件管理](docs/components.md)、[多币种成本、续费日历和按机器查看流量](docs/assets.md) |
+
+自动备份、定时线路测试、文件管理和组件变更默认关闭。旧 Agent 不会自动升级。启用新版远程功能前，请先备份数据库，然后分别升级主控和所需的完整管理 Agent。
+
+**[安全中心](docs/security-center.md)**　在「系统 → 安全中心」检查主控设置、管理登录设备、接收异常登录提醒、设置[管理 IP 白名单](docs/allowlist.md)、核对操作审计和逐台调整 [Agent 权限](docs/vps.md)。支持[加密下载及恢复数据库备份](docs/operations.md#备份与恢复)。白名单默认关闭，已有服务器保留原权限。
 
 **[0.21.1 正式版](https://github.com/A1me7n/MMPanel/releases/tag/v0.21.1)**　忘记管理员密码时，使用新版标准安装的主控可执行 `sudo -u mmpanel /usr/local/bin/mmpanel --reset-password`，按提示输入两次新密码。无需原密码或重启。旧版主控可以单独下载新程序重置。在线升级、Docker 和旧版的用法见[本机重置管理员密码](docs/install.md#本机重置管理员密码)。
 
 **[0.21.0 正式版](https://github.com/A1me7n/MMPanel/releases/tag/v0.21.0)**　新增 [VPS 地图、流量统计和续费提醒](docs/monitor-fleet.md)、[服务监控和公开状态页](docs/service-monitor.md)、[多地探测与 Agent 在线升级](docs/agent-updates.md)。[Agent 终端](docs/terminal.md)经 VPS 本机一次授权后，可直接从浏览器连接，无需填写 VPS 凭据或开放公网 SSH。仅监控模式仍只上报指标。
 
-已有部署请先下载数据库备份，再到「配置 → 在线更新」[升级主控](docs/updates.md)。主控升级不会自动替换 Agent。符合条件的旧版完整管理 Agent 可在「服务器管理 → 升级 Agent」通过 SSH 完成首次升级，后续升级走 Agent 通道。使用下方一键安装命令会构建所克隆的源码。
+已有部署请先下载数据库备份，再到「系统 → 在线更新」[升级主控](docs/updates.md)。主控升级不会自动替换 Agent。符合条件的旧版完整管理 Agent 可在「服务器管理 → 升级 Agent」通过 SSH 完成首次升级，后续升级走 Agent 通道。使用下方一键安装命令会构建所克隆的源码。
 
 **0.18.1 更新**　[批量创建节点](docs/operations.md#多台-vps-批量部署)支持自定义方案、复制线路和逐台调整。可与推荐方案混选，每台每批最多 16 条。[在线更新](docs/updates.md)在新版本旁显示安装按钮，受限时直接说明原因和操作步骤。已有部署只需升级主控。
 
@@ -146,13 +161,13 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 
 主控启动约 1 分钟后首次检查 ACME 证书，此后每小时检查。通常剩余三分之一有效期时开始续期，总有效期不足 10 天时会提前到剩余一半。可单独暂停、立即续期、查看失败原因与下次重试时间。详见[证书续期](docs/renewal.md)。成功后会尝试向引用该证书的 TLS 入站重新下发。手动上传的证书需自行更新。证书和用户自动任务遇到没有成功记录、节点或地址有未确认修改、上次部署失败时会跳过下发，请及时人工复核并部署。
 
-「日志与安全」可查看登录事件和解除 IP 封禁。同一 IP 在 10 分钟内累计登录失败 5 次会被临时封禁 10 分钟。启用 TOTP 后，登录需输入验证器生成的 6 位动态码。
+「日志与安全」可查看登录事件和解除 IP 封禁。同一 IP 在 10 分钟内累计验证失败 5 次会被临时封禁 10 分钟。启用 TOTP 后，登录需输入验证器生成的 6 位动态码。「安全中心 → 安全通知」默认通过已配置的通知渠道发送新 IP 登录、临时封禁和管理员密码变更提醒，请先核对接收人。
 
 ## 升级、备份与回滚
 
 0.15.0 起可在「在线更新」检查正式版，支持非 root Linux systemd 主控在校验和备份后切换版本。首次从旧版本更新仍需使用安装脚本或替换程序，旧版服务需启用更新配置。详见[在线更新和回退](docs/updates.md)。
 
-1. **备份**时在「系统设置」下载数据库快照，另存当前二进制文件、服务单元、启动参数、节点配置和反向代理配置。数据库含证书私钥、令牌和 DNS 凭据，请加密保存并限制访问。
+1. **备份**时在「系统设置」下载加密的 `.mmpbak` 文件，分开保管备份密码，另存当前二进制文件、服务单元、启动参数、节点配置和反向代理配置。数据库含证书私钥、令牌和 DNS 凭据，请限制原库和自动快照的访问。
 2. **升级主控**时用新版本重新构建，停止旧进程，替换程序，沿用原来的 `-data` 路径和监听参数启动。检查登录和服务器列表。旧 Agent 可继续连接，但不会上报新增的系统指标。
 3. **逐台升级 Agent** 时先选一台旧节点，保留原服务器记录和令牌。完整管理 Agent 优先使用[节点运维](docs/agent-updates.md)中的「升级 Agent」。仅监控模式和自定义服务按原方式维护。确认新版本已连接并能显示指标后再升级其余节点。
 4. **回滚**时停止对应服务，换回备份的二进制和服务配置。若需回退数据库，将升级前快照另存为干净数据目录下的 `mmpanel.db`，用旧版本指向该目录启动。核对数据和节点后再恢复访问，保留升级后的目录以便排查。
@@ -213,6 +228,21 @@ sudo journalctl -u mmpanel-agent -n 30 --no-pager
 | PUT / DELETE | `/api/imports/{id}`、`/api/sources/{id}` | 修改或移除外部节点及来源 |
 | POST | `/api/sources/{id}/refresh` | 手动刷新，失败保留上一次成功的线路 |
 | GET | `/api/servers/{id}/vps` | 读取节点服务和 IPv4 UFW 规则 |
+| GET | `/api/security/center`、`/api/security/events` | 安全配置体检与操作记录 |
+| GET / POST | `/api/security/sessions`、`/api/security/sessions/revoke` | 查看本账号会话、注销其他会话 |
+| GET / PUT | `/api/security/allowlist` | 读取或设置管理 IP 白名单 |
+| PUT | `/api/security/alerts` | 调整三类安全通知 |
+| GET / PUT | `/api/servers/{id}/vps/permissions` | 读取或设置该 VPS 的六项管理权限 |
+| GET / POST | `/api/servers/{id}/files` | 查看文件管理能力，读取或更新专用目录 |
+| POST | `/api/servers/{id}/components/{status,check,apply}` | 查询、复核和确认组件变更 |
+| POST | `/api/servers/{id}/{deployment-check,deployment-task,deployment-restore}` | 部署预检、回执核对和历史草稿 |
+| GET / PUT | `/api/costs`、`/api/costs/{id}` | 查看资产或更新单台 VPS 成本 |
+| GET / POST | `/api/lines` | 查看线路与趋势、设置标记和计划或运行测试 |
+| GET / POST | `/api/subscriptions/{id}/activity` | 设备、成功下发记录、访问与选路 |
+| GET / PUT | `/api/backup/schedule` | 查看和调整定时备份计划 |
+| POST | `/api/backup/schedule/{run,download}` | 立即备份或下载指定的加密文件 |
+| GET | `/api/tasks` | 后台任务与通知投递 |
+| POST | `/api/tasks/alerts/{id}/retry` | 复核并补发失败通知 |
 | POST | `/api/servers/{id}/vps/service` | 服务分类日志、启停和重启 |
 | POST / WebSocket GET | `/api/servers/{id}/vps/terminal` | 申请一次性票据、连接 SSH |
 | GET / POST | `/api/watches` | 汇总服务、主机覆盖率和故障记录，新增监控 |

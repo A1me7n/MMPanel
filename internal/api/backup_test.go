@@ -51,6 +51,10 @@ func TestBackupAndRestoreAPI(t *testing.T) {
 	if !strings.Contains(snapshot.Header().Get("Cache-Control"), "no-store") || bytes.Contains(snapshot.Body.Bytes(), []byte(c.session.Value)) {
 		t.Fatal("backup cache or session exposure")
 	}
+	events, err := c.app.st.ListSecurityEvents(1)
+	if err != nil || len(events) != 1 || events[0].Kind != "backup_download" || events[0].Username != "admin" || events[0].Detail != "" {
+		t.Fatal("missing sanitized backup download event")
+	}
 	data := snapshot.Body.Bytes()
 	requestUpload(t, c, nil, store.MaxRestoreSize+1, 413)
 	requestUpload(t, c, []byte("SQLite format 3"), -1, 400)

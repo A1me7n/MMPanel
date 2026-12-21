@@ -128,6 +128,16 @@ func (p *RestorePlan) cleanup(dbPath string) {
 // Snapshot produces a standalone file including committed WAL data. The copy
 // must never carry usable web sessions or schedule another restore on startup.
 func (s *Store) Snapshot(ctx context.Context, path string) error {
+	return s.snapshot(ctx, path, false)
+}
+
+// Downloaded files are portable. A local rollback copy, however, must
+// retain the controller's own access policy even after a raw file restore.
+func (s *Store) DownloadSnapshot(ctx context.Context, path string) error {
+	return s.snapshot(ctx, path, true)
+}
+
+func (s *Store) snapshot(ctx context.Context, path string, portable bool) error {
 	if _, err := s.db.ExecContext(ctx, "VACUUM INTO ?", path); err != nil {
 		return err
 	}
@@ -142,7 +152,7 @@ func (s *Store) Snapshot(ctx context.Context, path string) error {
 	_, err = db.ExecContext(ctx, `PRAGMA journal_mode=DELETE;
 		PRAGMA secure_delete=ON;
 		DELETE FROM sessions;
-		DELETE FROM settings WHERE key IN ('totp_pending', ?, ?)`, restorePlanKey, restoreResultKey)
+		DELETE FROM settings WHERE key IN ('totp_pending', ?, ?) OR (? AND key=?)`, restorePlanKey, restoreResultKey, portable, allowlistKey)
 	if err != nil {
 		return err
 	}

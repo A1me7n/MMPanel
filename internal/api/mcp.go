@@ -63,7 +63,7 @@ func (a *API) hMCP(w http.ResponseWriter, r *http.Request) {
 			Arguments map[string]any `json:"arguments"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
-		text, err := a.mcpCall(p.Name, p.Arguments)
+		text, err := a.mcpCall(r, p.Name, p.Arguments)
 		if err != nil {
 			res["result"] = map[string]any{"isError": true, "content": []any{map[string]any{"type": "text", "text": err.Error()}}}
 		} else {
@@ -114,7 +114,7 @@ func strArg(m map[string]any, k string) string {
 	return ""
 }
 
-func (a *API) mcpCall(name string, args map[string]any) (string, error) {
+func (a *API) mcpCall(r *http.Request, name string, args map[string]any) (string, error) {
 	js := func(v any) string { b, _ := json.Marshal(v); return string(b) }
 	switch name {
 	case "overview":
@@ -153,14 +153,14 @@ func (a *API) mcpCall(name string, args map[string]any) (string, error) {
 		}
 		return js(x), nil
 	case "deploy_server":
-		msg, err := a.deployServer(numArg(args, "server_id"))
+		msg, err := a.deployServer(r, numArg(args, "server_id"))
 		return msg, err
 	case "deploy_inbound":
 		in, err := a.st.GetInbound(numArg(args, "inbound_id"))
 		if err != nil || in == nil {
 			return "", fmt.Errorf("入站不存在")
 		}
-		msg, err := a.deployServer(in.ServerID)
+		msg, err := a.deployServer(r, in.ServerID)
 		return msg, err
 	case "poll_traffic":
 		id := numArg(args, "server_id")

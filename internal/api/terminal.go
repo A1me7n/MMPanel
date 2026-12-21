@@ -44,6 +44,7 @@ func (t *VPSTerminal) target(ips []netip.Addr) netip.AddrPort {
 type terminalTicket struct {
 	id, user, address, fingerprint string
 	agentUser                      string
+	permissionEpoch                string
 	target                         netip.AddrPort
 	session                        [32]byte
 	expires                        time.Time
@@ -76,7 +77,7 @@ func terminalOrigin(r *http.Request) bool {
 
 // Called with vpsMu held. A ticket authorizes exactly one transport. The
 // direct path pins a public IP and host key, the Agent path a local account.
-func (a *API) hTerminalTicket(w http.ResponseWriter, r *http.Request, c *agentConn) {
+func (a *API) hTerminalTicket(w http.ResponseWriter, r *http.Request, c *agentConn, permissionEpoch string) {
 	if !terminalOrigin(r) {
 		writeErr(w, 403, "请通过 HTTPS 或本机回环地址在面板内打开终端")
 		return
@@ -116,7 +117,7 @@ func (a *API) hTerminalTicket(w http.ResponseWriter, r *http.Request, c *agentCo
 		writeErr(w, 409, stale)
 		return
 	}
-	ticket := &terminalTicket{id: rand.Text(), user: user, address: server.Address, session: firewallSession(r)}
+	ticket := &terminalTicket{id: rand.Text(), user: user, address: server.Address, session: firewallSession(r), permissionEpoch: permissionEpoch}
 	if req.Mode == "agent" {
 		if c.ops.TerminalUser == "" || c.terminalRef != req.Ref {
 			writeErr(w, 409, "Agent 连接或终端授权已变化，请刷新并重新确认账户")
@@ -185,6 +186,14 @@ func (a *API) hTerminal(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, "终端授权已失效，请重新验证")
 		return
 	}
+	allowed := func() bool {
+		p, err := a.st.AgentPermissions(id)
+		return err == nil && p.Terminal && p.TerminalEpoch == t.permissionEpoch
+	}
+	if !allowed() {
+		writeErr(w, 403, "浏览器终端权限已关闭或变更，请重新验证")
+		return
+	}
 	up := websocket.Upgrader{CheckOrigin: terminalOrigin, HandshakeTimeout: 5 * time.Second}
 	ws, err := up.Upgrade(w, r, nil)
 	if err != nil {
@@ -193,7 +202,7 @@ func (a *API) hTerminal(w http.ResponseWriter, r *http.Request) {
 	defer ws.Close()
 	cookie, _ := r.Cookie("mmp_s")
 	valid := func() bool {
-		if a.hub.Get(id) != c || c.readOnly() || a.updating.Load() {
+		if a.hub.Get(id) != c || c.readOnly() || a.updating.Load() || !allowed() || !a.allowlistRequestAllowed(r) {
 			return false
 		}
 		server, err := a.st.GetServer(id)

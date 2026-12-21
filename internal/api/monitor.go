@@ -112,18 +112,19 @@ func (a *API) acceptSample(c *agentConn, s monitor.Sample) {
 
 // Explicit allowlist: the dashboard never needs a server token.
 type nodeStatus struct {
-	ID          int64               `json:"id"`
-	Name        string              `json:"name"`
-	Address     string              `json:"address"`
-	Online      bool                `json:"online"`
-	LastSeen    int64               `json:"last_seen"`
-	Version     string              `json:"version"`
-	XrayRunning bool                `json:"xray_running"`
-	MonitorOnly bool                `json:"monitor_only"`
-	RTT         *float64            `json:"rtt_ms,omitempty"`
-	Latest      *monitor.Sample     `json:"latest"`
-	Trend       []float64           `json:"trend"`
-	Fleet       *store.FleetSummary `json:"fleet"`
+	ID              int64               `json:"id"`
+	Name            string              `json:"name"`
+	Address         string              `json:"address"`
+	Online          bool                `json:"online"`
+	LastSeen        int64               `json:"last_seen"`
+	Version         string              `json:"version"`
+	XrayRunning     bool                `json:"xray_running"`
+	MonitorOnly     bool                `json:"monitor_only"`
+	UpgradeDisabled bool                `json:"upgrade_disabled,omitempty"`
+	RTT             *float64            `json:"rtt_ms,omitempty"`
+	Latest          *monitor.Sample     `json:"latest"`
+	Trend           []float64           `json:"trend"`
+	Fleet           *store.FleetSummary `json:"fleet"`
 	store.ServerMeta
 }
 
@@ -144,9 +145,11 @@ func (a *API) hMonitor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := make([]nodeStatus, 0, len(servers))
+	disabled, policyErr := a.st.DisabledAgentUpgrades()
 	for _, s := range servers {
 		row := nodeStatus{ID: s.ID, Name: s.Name, Address: s.Address, LastSeen: s.LastSeen, Version: s.AgentVer, ServerMeta: meta[s.ID]}
 		row.MonitorOnly = row.LastMonitorOnly
+		row.UpgradeDisabled = policyErr != nil || disabled[s.ID]
 		row.Fleet = fleet[s.ID]
 		if c := a.hub.Get(s.ID); c != nil {
 			c.mu.Lock()

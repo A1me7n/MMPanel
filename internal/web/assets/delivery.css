@@ -1,0 +1,13 @@
+.sd-access {padding:8px 0}
+.sd-access button,.sd-panel button {font-size:13px}
+.sd-device,.sd-status>div {border-top:1px solid var(--line);padding:12px 0 0;display:grid;gap:8px;overflow-wrap:anywhere}
+.sd-status>div {display:flex;padding:10px 0}
+.sd-status p,.sd-device code {font-size:12px;color:var(--muted)}
+.sd-panel [data-new-device] input {flex:1;min-width:130px}
+.sd-panel [data-section] {flex:1;white-space:nowrap}
+.sd-panel [data-body] {min-width:0}
+.sd-panel [data-body] p {overflow-wrap:anywhere}
+@media(max-width:540px){
+ .sd-panel>.row {gap:4px}
+ .sd-panel [data-section] {padding:6px 4px;font-size:12px}
+}
