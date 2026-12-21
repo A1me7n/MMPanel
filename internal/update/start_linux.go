@@ -15,8 +15,10 @@ func Start(dbPath, version string) (func() error, error) {
 	if Disabled() != "" {
 		return nil, nil
 	}
-	dir := Dir(dbPath)
-	const marker = "MMPANEL_BOOT_DIGEST"
+	return startImage(Dir(dbPath), version, "MMPANEL_BOOT_DIGEST")
+}
+
+func startImage(dir, version, marker string) (func() error, error) {
 	if d := os.Getenv(marker); d != "" {
 		os.Unsetenv(marker)
 		st, err := Read(dir)

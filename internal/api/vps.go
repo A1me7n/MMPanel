@@ -41,6 +41,7 @@ func (n VPSNode) Manageable() bool {
 
 type VPSRequest struct {
 	Mode    string    `json:"mode"`
+	Service string    `json:"service,omitempty"`
 	Nodes   []VPSNode `json:"nodes,omitempty"`
 	Address string    `json:"address,omitempty"`
 	Action  string    `json:"action,omitempty"`
@@ -54,15 +55,21 @@ type VPSRule struct {
 }
 
 type VPSReport struct {
-	Xray      string    `json:"xray,omitempty"`
-	SingBox   string    `json:"singbox,omitempty"`
-	UFW       string    `json:"ufw,omitempty"`
-	Lock      string    `json:"lock,omitempty"`
-	Addresses []string  `json:"addresses,omitempty"`
-	Address   string    `json:"address,omitempty"`
-	Rules     []VPSRule `json:"rules,omitempty"`
-	Nonce     string    `json:"nonce,omitempty"`
-	Error     string    `json:"error,omitempty"`
+	Terminal          *VPSTerminal `json:"terminal,omitempty"`
+	AgentTerminalUser string       `json:"agent_terminal_user,omitempty"`
+	AgentTerminalRef  string       `json:"agent_terminal_ref,omitempty"`
+	ServiceLogs       bool         `json:"service_logs,omitempty"`
+	ServiceControl    bool         `json:"service_control,omitempty"`
+	Logs              []VPSLog     `json:"logs,omitempty"`
+	Xray              string       `json:"xray,omitempty"`
+	SingBox           string       `json:"singbox,omitempty"`
+	UFW               string       `json:"ufw,omitempty"`
+	Lock              string       `json:"lock,omitempty"`
+	Addresses         []string     `json:"addresses,omitempty"`
+	Address           string       `json:"address,omitempty"`
+	Rules             []VPSRule    `json:"rules,omitempty"`
+	Nonce             string       `json:"nonce,omitempty"`
+	Error             string       `json:"error,omitempty"`
 }
 
 type firewallPlan struct {
@@ -73,7 +80,14 @@ type firewallPlan struct {
 }
 
 func (a *API) registerVPSRoutes(m *http.ServeMux) {
-	for _, path := range []string{"GET /api/servers/{id}/vps", "POST /api/servers/{id}/vps/preview", "POST /api/servers/{id}/vps/apply"} {
+	m.HandleFunc("GET /api/servers/{id}/vps/terminal", a.auth(a.hTerminal))
+	for _, path := range []string{
+		"GET /api/servers/{id}/vps",
+		"POST /api/servers/{id}/vps/preview",
+		"POST /api/servers/{id}/vps/apply",
+		"POST /api/servers/{id}/vps/service",
+		"POST /api/servers/{id}/vps/terminal",
+	} {
 		m.HandleFunc(path, a.auth(a.hVPS))
 	}
 }
@@ -100,6 +114,12 @@ func (c *agentConn) requestVPS(ctx context.Context, req VPSRequest) (*VPSReport,
 		}
 		if !m.OK || m.VPS.Error != "" {
 			switch m.VPS.Error {
+			case "service":
+				return nil, "无法确认服务操作结果，请刷新状态并在 VPS 核对日志，勿重复提交"
+			case "journal":
+				return nil, "无法读取服务日志，请核对 Agent 的 journalctl 权限"
+			case "unsupported":
+				return nil, "此 Agent 未提供此操作，请检查版本、服务名称、运行权限和安全连接"
 			case "locked":
 				return nil, "Agent 处于只读模式，请检查管理授权、连接和防火墙状态"
 			case "listener":
@@ -132,7 +152,7 @@ func decodeVPS(w http.ResponseWriter, r *http.Request, v any) bool {
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	d.DisallowUnknownFields()
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") || d.Decode(v) != nil || d.Decode(new(any)) != io.EOF {
-		writeErr(w, 400, "请检查防火墙请求格式")
+		writeErr(w, 400, "请检查 VPS 请求格式")
 		return false
 	}
 	return true
@@ -171,6 +191,14 @@ func (a *API) hVPS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer lock.Unlock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/terminal"):
+			a.hTerminalTicket(w, r, c)
+			return
+		case strings.HasSuffix(r.URL.Path, "/service"):
+			a.hService(w, r, c)
+			return
+		}
 	}
 	p, err := a.serverConfig(id)
 	if err != nil {
@@ -230,7 +258,14 @@ func (a *API) hVPS(w http.ResponseWriter, r *http.Request) {
 				info.Rules[i].Action = ""
 			}
 		}
-		writeJSON(w, map[string]any{"ok": true, "version": version, "nodes": nodes, "status": info, "truncated": truncated})
+		info.Logs = nil
+		info.AgentTerminalUser, info.AgentTerminalRef = c.ops.TerminalUser, c.terminalRef
+		if info.Terminal.valid() {
+			info.Terminal.Addresses = nil
+		} else {
+			info.Terminal = nil
+		}
+		writeJSON(w, map[string]any{"ok": true, "version": version, "nodes": nodes, "status": info, "truncated": truncated, "secure": vpsScheme(r) != "", "totp": a.totpEnabled()})
 		return
 	}
 	const stale = "预览已过期或部署已改变，请刷新并重新预览"

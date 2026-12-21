@@ -2,6 +2,8 @@ import {api, esc, formDialog, modal, toast, copyText, icon} from './ui.js'
 import {reviewDeployment} from './nodes.js'
 import {diagnose} from './diagnostics.js'
 import {manageVPS} from './vps.js'
+import {upgradeAgent} from './agent-ops.js'
+import {fleetFields, readFleetFields, bindFleetFields} from './fleet-fields.js'
 
 const endpoint = id => '/api/servers/'+id
 const post = {method:'POST'}
@@ -10,9 +12,9 @@ const dateField = value => {
   const d = new Date(value*1000)
   return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10)
 }
-export function editServer(s,groups,refresh) {
+export function editServer(s,groups,refresh,openMap=false) {
   let id = s.id
-  formDialog(id ? '编辑服务器' : '添加服务器', `
+  const box=formDialog(id ? '编辑服务器' : '添加服务器', `
     <div class="grid2">
       <label>名称<input name="name" required maxlength="80" placeholder="例如 Tokyo-01" value="${esc(s.name)}"></label>
       <label>公网 IP 或域名<input name="address" maxlength="255" placeholder="仅监控时可留空" value="${esc(s.address)}"></label>
@@ -20,19 +22,23 @@ export function editServer(s,groups,refresh) {
       <datalist id="known-groups">${groups.map(g=>`<option value="${esc(g)}"></option>`).join('')}</datalist>
       <label>到期日<input type="date" name="expires" value="${dateField(s.expires_at)}"></label>
     </div>
-    <label>备注<textarea name="note" rows="3" maxlength="500" placeholder="例如供应商、机房或续费周期">${esc(s.note)}</textarea></label>`,
-    async ({name,address,group,note,expires}) => {
+    <small>到期前 7、3、1 天通过已配置的通知渠道提醒。到期日按浏览器当地时间当天结束计算。</small>
+    ${fleetFields(s.fleet,openMap)}
+    <label>备注<textarea name="note" rows="2" maxlength="500" placeholder="例如供应商、机房或续费周期">${esc(s.note)}</textarea></label>`,
+    async ({name,address,group,note,expires,...fields}) => {
       if (!name.trim()) throw Error('请输入服务器名称')
+      const fleet=readFleetFields(fields)
       const body = {name:name.trim(), address:address.trim()}
       if (id) await api(endpoint(id),{method:'PUT',body})
       else id = (await api('/api/servers',{method:'POST',body})).data.id
       await api(endpoint(id)+'/meta',{method:'PUT',body:{
-        group,note,expires_at:expires ? new Date(expires+'T23:59:59').getTime()/1000 : 0,
+        group,note,fleet,expires_at:expires ? new Date(expires+'T23:59:59').getTime()/1000 : 0,
       }})
       await refresh()
       if (!s.id) await install({id, name})
       else toast('服务器已更新')
     }, id ? '保存' : '添加并获取安装命令')
+  bindFleetFields(box)
 }
 
 async function install(s) {
@@ -79,6 +85,7 @@ export async function serverAction(action,s,groups,refresh) {
   }
   if (action === 'diagnose') return diagnose(s.id)
   if (action === 'manage-vps') return manageVPS(s)
+  if (action === 'agent-upgrade') return upgradeAgent(s,refresh)
   if (action === 'deploy') return reviewDeployment(s,refresh)
   if (action !== 'traffic') return
   const d = await api(path+'/'+action,post)
@@ -86,11 +93,17 @@ export async function serverAction(action,s,groups,refresh) {
   await refresh()
 }
 
+export function upgradeButton(s) {
+  if (!s.online || s.monitor_only) return ''
+  return `<button data-action="agent-upgrade" class="agent-shortcut">${icon('updates')} 升级 Agent</button>`
+}
+
 export function actions(s,full = false) {
   const button = (op,label,cls='') => `<button data-action="${op}" class="${cls}">${label}</button>`
   return `<div class="row actions" data-server="${s.id}">
     ${button('edit','编辑')}${button('install','安装')}
-    ${!s.monitor_only ? button('manage-vps','服务与防火墙') : ''}
+    ${full ? upgradeButton(s) : ''}
+    ${!s.monitor_only ? button('manage-vps','VPS 管理') : ''}
     ${full && !s.monitor_only ? button('diagnose','一键体检') : ''}
     ${full && s.online && !s.monitor_only ? button('traffic','拉取流量') : ''}
     ${!s.monitor_only ? button('deploy','复核部署') : ''}

@@ -1,4 +1,6 @@
 const icons = {
+  watches:'M2 12h5l3-8 4 16 3-8h5',
+  agentops:'M3 4h18v16H3zM7 9l3 3-3 3m6 0h4',
   domains:'M22 12A10 10 0 1 1 2 12a10 10 0 1 1 20 0M2 12h20M12 2a16 16 0 0 0 0 20 16 16 0 0 0 0-20z',
   monitor:'M3 12h4l3-7 4 14 3-7h4 M3 3h18v18H3z',
   servers:'M3 4h18v6H3zM3 14h18v6H3zM6 7h.2M6 17h.2',
@@ -65,6 +67,17 @@ export async function api(path, {body, headers, ...rest} = {}) {
 
 export function modal(title, html) {
   const box = $('#modal')
+  // A shared dialog can be reopened before the queued close event runs.
+  if (!box.dataset.clearsSecrets) {
+    box.dataset.clearsSecrets='1'
+    box.addEventListener('close',()=>{
+      if (box.open) return
+      for (const field of box.querySelectorAll('input[type=password],input[type=file],input[autocomplete=one-time-code]')) {
+        field.value=''
+        if (field.type!=='file') field.removeAttribute('value')
+      }
+    })
+  }
   box.innerHTML = `<header class="between"><h2 id="modal-title">${esc(title)}</h2><button aria-label="关闭" class="plain" type="button">${icon('close')}</button></header>${html}<p class="error" role="alert"></p>`
   box.querySelector('header button').onclick = () => box.close()
   if (!box.open) box.showModal()

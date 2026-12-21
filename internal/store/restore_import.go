@@ -23,6 +23,7 @@ var restoreTables = []string{
 	"inbounds", "subscription_sources", "imported_nodes", "subscriptions", "certs", "users", "user_inbounds",
 	"security_events", "ip_bans", "templates", "traffic_daily", "acme_meta",
 	"settings", "server_deployments", "deployment_history",
+	"fleet_settings", "fleet_daily", "watches", "watch_hours", "watch_incidents",
 }
 
 var adminHashPattern = regexp.MustCompile(`^\$2[aby]\$[0-9]{2}\$[A-Za-z0-9./]{53}$`)
@@ -88,7 +89,9 @@ func checkBackupSchema(ctx context.Context, tx *sql.Tx) (map[string]string, erro
 	}
 	columns := make(map[string]string)
 	for _, table := range restoreTables {
-		if table == "monitor_samples" || table == "server_deployments" || table == "deployment_history" || table == "imported_nodes" || table == "subscription_sources" {
+		switch table {
+		case "monitor_samples", "server_deployments", "deployment_history", "imported_nodes", "subscription_sources",
+			"fleet_settings", "fleet_daily", "watches", "watch_hours", "watch_incidents":
 			var exists bool
 			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM incoming.sqlite_schema WHERE type='table' AND name=?)", table).Scan(&exists); err != nil {
 				return nil, err

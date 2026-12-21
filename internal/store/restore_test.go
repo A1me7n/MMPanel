@@ -75,6 +75,11 @@ func TestRestoreRoundTrip(t *testing.T) {
 		ALTER TABLE subscriptions DROP COLUMN import_ids;
 		ALTER TABLE subscriptions DROP COLUMN source_ids;
 		DROP TABLE subscription_sources;
+		DROP TABLE watches;
+		DROP TABLE watch_hours;
+		DROP TABLE watch_incidents;
+		DROP TABLE fleet_settings;
+		DROP TABLE fleet_daily;
 		ALTER TABLE subscriptions DROP COLUMN imports_only;
 		DROP TABLE imported_nodes;
 		DROP TABLE deployment_history;

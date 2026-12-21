@@ -42,6 +42,8 @@ type API struct {
 	checking         atomic.Bool
 	sources          sourceRuntime
 	diagnostics      diagnosticGate
+	terminals        diagnosticGate
+	watch            watchRuntime
 	subscriptionHost atomic.Pointer[subscriptionHost]
 	tunnel           atomic.Pointer[tunnelSettings]
 	connector        managedConnector
@@ -66,6 +68,8 @@ func New(st *store.Store, dbPath string) *API {
 	go a.resourceAlertLoop()
 	go a.certExpiryLoop()
 	go a.acmeRenewLoop()
+	go a.watchLoop()
+	go a.agentQualityLoop()
 	return a
 }
 
@@ -108,6 +112,10 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r == nil {
 			return
 		}
+	}
+	if b := a.tunnel.Load().binding("status"); b != nil && (&subscriptionHost{name: b.Host}).matches(r) {
+		a.serveStatusHost(w, r)
+		return
 	}
 	if b := a.tunnel.Load().binding("sub"); b != nil && (&subscriptionHost{name: b.Host}).matches(r) && !validTunnelSubPath(r) {
 		http.NotFound(w, r)
@@ -176,6 +184,9 @@ func (a *API) routes() {
 	a.registerImportRoutes(m)
 	a.registerSourceRoutes(m)
 	a.registerVPSRoutes(m)
+	a.registerWatchRoutes(m)
+	a.registerAgentOps(m)
+	m.Handle("POST /api/monitor/locate", a.auth(http.NewCrossOriginProtection().Handler(http.HandlerFunc(a.hLocateFleet)).ServeHTTP))
 	m.HandleFunc("POST /api/login", a.hLogin)
 	m.HandleFunc("POST /api/logout", a.hLogout)
 	m.HandleFunc("GET /api/me", a.auth(a.hMe))
@@ -893,18 +904,26 @@ func (a *API) hAgentWS(w http.ResponseWriter, r *http.Request) {
 	}
 	ac := &agentConn{srvID: srv.ID, conn: conn, monitorOnly: hello.MonitorOnly, canDiagnose: hello.Diagnostics && !hello.MonitorOnly, pending: map[string]chan msgIn{}}
 	ac.canManageVPS = hello.VPSManagement && !hello.MonitorOnly
+	if !ac.acceptAgentOps(hello) {
+		_ = conn.Close()
+		return
+	}
+	ac.initTerminal(vpsScheme(r) == "https")
+	defer ac.terminal.Stop()
 	conn.SetPongHandler(ac.receivePong)
 	first := a.hub.Get(srv.ID) == nil
 	a.hub.Set(ac)
 	_ = a.st.RecordAgentMode(srv.ID, hello.MonitorOnly)
 	a.st.MarkServer(srv.ID, true, hello.Version, false)
 	if first {
+		a.serverIncident(srv.ID, srv.Name, true)
 		go a.notify("🟢 MMPanel: 服务器「" + srv.Name + "」已上线")
 	}
 	defer func() {
 		_ = conn.Close()
 		if a.hub.Del(srv.ID, ac) {
 			a.st.MarkServer(srv.ID, false, "", false)
+			a.serverIncident(srv.ID, srv.Name, false)
 			a.notify("🔴 MMPanel: 服务器「" + srv.Name + "」已离线")
 		}
 	}()
@@ -920,6 +939,8 @@ func (a *API) hAgentWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch m.Type {
+		case "terminal":
+			ac.terminal.Deliver(m.Terminal)
 		case "metrics":
 			timeout = 45 * time.Second
 			if m.Sample != nil {

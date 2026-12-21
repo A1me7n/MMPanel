@@ -2,7 +2,7 @@ import { esc, icon, formDialog, modal } from './ui.js'
 
 const endpoint = '/api/cf/tunnel'
 const post = body => ({method:'POST',body,redirect:'error'})
-const kinds = {panel:'面板域名', sub:'订阅域名'}
+const kinds = {panel:'面板域名', sub:'订阅域名', status:'状态页域名'}
 const states = {inactive:'等待连接', healthy:'已连接', degraded:'连接不稳定', down:'已断开', unknown:'状态未知'}
 const dnsActions = {create:'创建 CNAME',replace:'替换原解析',reuse:'沿用 CNAME',delete:'移除新增的 CNAME',restore:'恢复原解析',keep:'保留原解析'}
 const zoneOptions = (zones,preferred) => zones.map(z =>
@@ -99,18 +99,18 @@ function reviewDialog(plan,request,ctx,refresh) {
     throw Error('预览与请求不一致，请重新预览')
   }
   const after=plan.desired || (plan.dns_action==='keep'?plan.current:null)
-  const note=panel
+  const note=request.kind==='status' ? '独立入口仅提供状态页和脱敏数据。请在「服务监控 → 状态页」中设置公开项目并启用。' : panel
     ? '已安装的 Agent 仍使用原地址。请保留 SSH 通道，并单独核对 2053 等源站端口规则。'
     : '订阅令牌保持不变。地址变化后，请重新复制链接或扫码更新客户端。'
-  const nextURL=plan.after_url||'跟随访问地址'
-  const change=plan.before_url===plan.after_url ? nextURL+'（地址不变）' : (plan.before_url||'跟随访问地址')+' → '+nextURL
+  const nextURL=plan.after_url||(request.kind==='status'?'无独立入口':'跟随访问地址')
+  const change=plan.before_url===plan.after_url ? nextURL+'（地址不变）' : (plan.before_url||(request.kind==='status'?'无独立入口':'跟随访问地址'))+' → '+nextURL
   const box=formDialog('复核'+title,`
     <div class="between"><strong class="dm-name">${esc(plan.host)}</strong><span class="tag">${dnsActions[plan.dns_action]}</span></div>
     <div class="stack dm-review tn-plan">
       <div><small>当前 DNS</small><div>${dnsRecord(plan.current)}</div></div>
       <div><small>变更后 DNS</small><div>${dnsRecord(after)}</div></div>
-      <div><small>${bind?'新增路由':'移除路由'}</small><div>${panel?'面板与 Agent（含 /agent/ws）':'仅 /sub/ 路径'} → <code>${esc(plan.origin)}</code></div></div>
-      <div><small>${panel?'面板地址':'订阅地址'}</small>
+      <div><small>${bind?'新增路由':'移除路由'}</small><div>${panel?'面板与 Agent（含 /agent/ws）':request.kind==='status'?'仅状态页和公开数据':'仅 /sub/ 路径'} → <code>${esc(plan.origin)}</code></div></div>
+      <div><small>${kinds[request.kind]}</small>
         <div>${esc(change)}</div>
       </div>
     </div>
@@ -146,9 +146,9 @@ function bindDialog(kind,zones,state,ctx,fullName,refresh,domain='') {
   const zone=zones.filter(z=>domain===z.name||domain.endsWith('.'+z.name)).sort((a,b)=>b.name.length-a.name.length)[0]
   const box=formDialog('绑定'+kinds[kind],`
     <label>托管区域<select name="zone_id" required>${zoneOptions(zones,zone?.id||state.tunnel.zone_id)}</select></label>
-    <label>主机名<input name="host" value="${esc(domain)}" required placeholder="例如 ${panel?'panel-test':'sub'} 或完整域名" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+    <label>主机名<input name="host" value="${esc(domain)}" required placeholder="例如 ${panel?'panel-test':kind} 或完整域名" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
     <p class="muted" data-route></p>
-    <p class="dm-notice">${panel?'建议先用空闲域名测试，保留 SSH 入口。绑定后面板登录页将公开。':'请使用与面板不同的域名。仅公开 /sub/ 路径，首页和管理接口不会开放。'}请勿为 ${panel?'/agent/ws':'/sub/'} 启用交互式 Access 验证。</p>
+    <p class="dm-notice">${kind==='status'?'请使用独立域名。只有选中的别名和状态可以公开。':panel?'建议先用空闲域名测试，保留 SSH 入口。绑定后面板登录页将公开。':'请使用与面板不同的域名。仅公开 /sub/ 路径，首页和管理接口不会开放。'}请勿为 ${panel?'/agent/ws':kind==='status'?'状态页':'/sub/'} 启用交互式 Access 验证。</p>
     <p class="muted">区域须与 Tunnel 属于同一账户。确认预览后才会写入 DNS 和隧道路由，原入口及证书设置会保留。</p>`,
   async ()=>{
     const req={kind,action:'bind',zone_id:zoneID.value,host:hostname()}
@@ -169,7 +169,7 @@ function bindDialog(kind,zones,state,ctx,fullName,refresh,domain='') {
   function update(){
     box.querySelector('.error').textContent=''
     try {
-      hint.textContent=host.value.trim()?`https://${hostname()}${panel?'':'/sub/…'} → ${state.origin}`:'填写主机名后可查看完整地址'
+      hint.textContent=host.value.trim()?`https://${hostname()}${kind==='sub'?'/sub/…':''} → ${state.origin}`:'填写主机名后可查看完整地址'
     } catch (err) {hint.textContent=err.message}
   }
   host.oninput=zoneID.onchange=update
@@ -185,7 +185,7 @@ function routeCard(kind,binding,canBind,canManage) {
       ${binding?'<span class="tag on">已绑定</span>':''}</div>
     <p class="mono">${esc(content)}</p>
     <div class="between">
-      <small>${panel?'管理入口 · 含 /agent/ws':'可选 · 仅 /sub/'}</small>
+      <small>${panel?'管理入口 · 含 /agent/ws':kind==='status'?'可选 · 仅公开状态':'可选 · 仅 /sub/'}</small>
       ${binding?`<button data-remove="${kind}" class="del" ${canManage?'':'disabled'}>预览解绑</button>`:
         `<button data-connect="${kind}" class="${panel?'pri':''}" ${canBind?'':'disabled'}>绑定${kinds[kind]}</button>`}
     </div>

@@ -269,6 +269,10 @@ func (a *API) hSubBaseURL(w http.ResponseWriter, r *http.Request) {
 	}
 	a.bindingsMu.Lock()
 	defer a.bindingsMu.Unlock()
+	if b := a.tunnel.Load().binding("status"); b != nil && tunnelHostname(base) == b.Host {
+		writeErr(w, 409, "该域名已用于公开状态页")
+		return
+	}
 	if a.tunnel.Load().binding("sub") != nil {
 		writeErr(w, 409, "订阅域名由 Tunnel 管理，请先在 Tunnel 中解绑")
 		return

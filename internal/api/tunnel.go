@@ -46,7 +46,10 @@ func (a *API) publishedURL(kind string) string {
 	if kind == "panel" {
 		return a.st.GetSetting(panelBaseKey)
 	}
-	return a.st.GetSetting(subBaseKey)
+	if kind == "sub" {
+		return a.st.GetSetting(subBaseKey)
+	}
+	return ""
 }
 
 func tunnelHostname(base string) string {

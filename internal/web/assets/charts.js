@@ -49,6 +49,47 @@ const colors = ['var(--acc)','var(--blue)','var(--gold)']
 const clock = (at,days) => new Date(at*1000).toLocaleString('zh-CN',{
   ...(days ? {month:'2-digit',day:'2-digit'} : {}), hour:'2-digit',minute:'2-digit',hour12:false,
 })
+
+// These local hints never fire notifications. Discard gaps and absent
+// readings before computing baselines, especially for sparse RTT samples.
+export function chartHints(kind,samples,gap) {
+  if (kind==='load') {
+    let last=0,count=0
+    for (const s of samples) {
+      if (s.at-last>gap || !(s.cores>0 && s.load5>=s.cores)) count=0
+      last=s.at
+      if (s.cores>0 && s.load5>=s.cores && ++count>=3)
+        return ['5 分钟负载连续 3 个采样点达到或超过逻辑核数，请结合 CPU 使用率和磁盘 I/O 排查。']
+    }
+    return []
+  }
+  if (!['system','network','rtt'].includes(kind)) return []
+  const hints=[]
+  for (const [name,read] of series[kind][2]) {
+    if (kind==='system') {
+      let last=0,count=0
+      for (const s of samples) {
+        if (s.at-last>gap || read(s)<90) count=0
+        last=s.at
+        if (read(s)>=90 && ++count>=3) {
+          hints.push(name+' 连续 3 个采样点达到 90%')
+          break
+        }
+      }
+      continue
+    }
+    const values=samples.map(read).filter(Number.isFinite).sort((a,b)=>a-b)
+    if (values.length<6) continue
+    const median=values[Math.floor(values.length/2)]
+    const peak=values.at(-1)
+    const high=kind==='rtt' ? Math.max(100,median*3) : Math.max(5*1024**2,median*5)
+    if (peak>high) {
+      const format=series[kind][1]
+      hints.push(`${name} 出现峰值 ${format(peak)}，中位数 ${format(median)}`)
+    } else if (kind==='rtt' && median>200) hints.push('往返延迟中位数超过 200 ms')
+  }
+  return hints
+}
 // Points are placed by timestamp. Do not draw a line through an offline gap.
 export function chart(kind,history) {
   const [title,format,lines] = series[kind]
@@ -64,6 +105,7 @@ export function chart(kind,history) {
   const ceiling = kind === 'system' ? 100 : kind === 'sockets' ? Math.ceil(peak/4)*4 : peak*1.12
   const x = s => 600*(s.at-start)/span
   const gap = Math.max(95, (now-since)/500*2.5)
+  const hints=chartHints(kind,data,gap)
   const paths = lines.map(([,value],i) => {
     const id = kind+'-'+i
     const parts = []
@@ -92,7 +134,7 @@ export function chart(kind,history) {
     <svg viewBox="0 0 600 160" preserveAspectRatio="none">${paths}</svg>
     <div class="labels">${marks.map(t=>`<span>${clock(start+t*span,span>=86400)}</span>`).join('')}</div>
     <div class="cursor" hidden><div></div></div>
-  </div>`
+  </div>` + (hints.length ? `<div class="fleet-hint">${hints.map(h=>`<p>${esc(h)}</p>`).join('')}</div>` : '')
 }
 
 export function bindCharts(root, data) {

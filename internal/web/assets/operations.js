@@ -244,6 +244,10 @@ async function logs(root, ctx) {
   ])
   const names = new Map([['login_ok', '登录成功'], ['login_fail', '登录失败'],
     ['firewall_requested','已请求防火墙变更'],['firewall_verified','防火墙变更已核验'],['firewall_unconfirmed','防火墙变更未确认'],
+    ['vps_service_requested','已请求服务操作'],['vps_service_verified','服务状态已核验'],['vps_service_unconfirmed','服务操作未确认'],
+    ['terminal_requested','已申请 SSH 终端'],['terminal_opened','SSH 终端已连接'],['terminal_failed','SSH 终端连接失败'],['terminal_closed','SSH 终端已断开'],
+    ['agent_update_requested','已申请升级 Agent'],['agent_update_verified','Agent 升级已验证'],['agent_update_previous','Agent 已回到旧版'],
+    ['agent_update_rejected','Agent 升级已中止'],['agent_update_unconfirmed','Agent 升级结果待确认'],
     ['restore_pending','已安排数据库恢复'],['update_pending','主控更新已就绪'],['update_failed','主控更新失败']])
   root.innerHTML = `
     <div class="card stack">
@@ -266,7 +270,7 @@ async function logs(root, ctx) {
         <thead><tr><th>时间</th><th>IP 地址</th><th>事件</th><th>用户名</th></tr></thead>
         <tbody>${events.data.map(e => `<tr><td>${dateTime(e.at)}</td><td class="mono">${esc(e.ip)}</td>
           <td><span class="tag ${e.kind === 'login_ok' ? 'on' : ''}">${esc(names.get(e.kind) || e.kind)}</span>
-            ${e.kind?.startsWith('firewall_') && e.detail ? `<small> ${esc(e.detail)}</small>` : ''}</td>
+            ${/^(firewall|vps_service|terminal)_/.test(e.kind) && e.detail ? `<small> ${esc(e.detail)}</small>` : ''}</td>
           <td>${esc(e.username || '—')}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">暂无相关记录</td></tr>'}
         </tbody>
       </table></div>

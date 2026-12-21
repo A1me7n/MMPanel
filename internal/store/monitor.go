@@ -29,7 +29,18 @@ func (s *Store) RecordAgentMode(id int64, monitorOnly bool) error {
 }
 
 func (s *Store) SaveServerMeta(id int64, meta ServerMeta) error {
-	result, err := s.db.Exec(`
+	return s.SaveFleet(id, meta, nil)
+}
+
+// An older client may edit metadata without knowing about fleet settings.
+// In that case the existing billing cycle and coordinates stay intact.
+func (s *Store) SaveFleet(id int64, meta ServerMeta, settings *FleetSettings) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec(`
 		INSERT INTO server_meta(server_id, group_name, note, expires_at)
 		SELECT id, ?, ?, ? FROM servers WHERE id=?
 		ON CONFLICT(server_id) DO UPDATE SET
@@ -39,10 +50,18 @@ func (s *Store) SaveServerMeta(id int64, meta ServerMeta) error {
 		return err
 	}
 	n, err := result.RowsAffected()
-	if err == nil && n == 0 {
+	if err != nil {
+		return err
+	}
+	if n == 0 {
 		return sql.ErrNoRows
 	}
-	return err
+	if settings != nil {
+		if err := settings.save(tx, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) ListServerMeta() (map[int64]ServerMeta, error) {

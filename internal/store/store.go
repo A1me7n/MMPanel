@@ -246,7 +246,7 @@ func Open(path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db}
-	if _, err := db.Exec(schema + deploymentSchema); err != nil {
+	if _, err := db.Exec(schema + deploymentSchema + fleetSchema + watchSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -460,6 +460,9 @@ func (s *Store) DeleteServer(id int64) error {
 	defer tx.Rollback()
 	for _, query := range []string{
 		"DELETE FROM monitor_samples WHERE server_id=?",
+		"DELETE FROM fleet_daily WHERE server_id=?",
+		"DELETE FROM fleet_settings WHERE server_id=?",
+		"DELETE FROM watch_incidents WHERE kind='server' AND target=?",
 		"DELETE FROM server_deployments WHERE server_id=?",
 		"DELETE FROM deployment_history WHERE server_id=?",
 		"DELETE FROM server_meta WHERE server_id=?",

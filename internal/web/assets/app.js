@@ -7,13 +7,15 @@ import { renderSubscriptions } from './subscriptions.js'
 import { renderMaintenance } from './maintenance.js'
 import { renderDomains } from './domains.js'
 import { renderUpdates } from './updates.js'
+import { renderWatches } from './watches.js'
+import { renderAgentOps } from './agent-ops.js'
 import { bindDiagnostics } from './diagnostics.js'
 
 bindDiagnostics(document)
 
 const groups = [
-  ['个人工作台', {monitor:'VPS 总览', inbounds:'节点管理', subs:'我的订阅', traffic:'流量统计'}],
-  ['运维', {maintenance:'运维中心', servers:'服务器管理', domains:'域名管理', certs:'证书管理', logs:'日志与安全'}],
+  ['个人工作台', {monitor:'VPS 总览', watches:'服务监控', inbounds:'节点管理', subs:'我的订阅', traffic:'流量统计'}],
+  ['运维', {maintenance:'运维中心', servers:'服务器管理', agentops:'节点运维', domains:'域名管理', certs:'证书管理', logs:'日志与安全'}],
   ['配置', {templates:'订阅模板', settings:'系统设置',updates:'在线更新'}],
   ['高级功能', {users:'用户管理'}],
 ]
@@ -125,6 +127,7 @@ async function render() {
   page.innerHTML = `<h1>${names[view]}</h1><div id="resource">正在读取…</div>`
   const host = page.querySelector('#resource')
   const needs = {
+    agentops:['servers'], watches:['inbounds','subs'],
     inbounds:['servers','certs','inbounds','deployments','imports','sources'], users:['servers','inbounds','users'],
     subs:['servers','inbounds','subs','deployments','templates','imports','sources'],
     maintenance:['servers','certs','deployments','sources'],
@@ -149,7 +152,7 @@ async function render() {
       if (key==='certs') data.tlsCertName = response.tls_cert_name || ''
     }))
     if (!page.isConnected) return
-    const renderPage = {updates:renderUpdates,inbounds:renderNodes,subs:renderSubscriptions,maintenance:renderMaintenance,domains:renderDomains}[view]
+    const renderPage = {watches:renderWatches,agentops:renderAgentOps,updates:renderUpdates,inbounds:renderNodes,subs:renderSubscriptions,maintenance:renderMaintenance,domains:renderDomains}[view]
     if (renderPage) await renderPage(host,data)
     else if (['settings','certs','templates','logs'].includes(view)) await renderOperations(view,host,data)
     else await renderResources(view,host,data)

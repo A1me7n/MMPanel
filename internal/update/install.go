@@ -93,7 +93,16 @@ func (s State) save(dir string) error {
 }
 
 func checkBuild(path string) bool {
-	info, err := buildinfo.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return checkLinuxBuild(f, runtime.GOARCH)
+}
+
+func checkLinuxBuild(f io.ReaderAt, wantArch string) bool {
+	info, err := buildinfo.Read(f)
 	if err != nil || info.Path != "mmpanel/cmd/mmpanel" {
 		return false
 	}
@@ -106,13 +115,13 @@ func checkBuild(path string) bool {
 			platform = kv.Value
 		}
 	}
-	return platform == "linux" && arch == runtime.GOARCH
+	return platform == "linux" && arch == wantArch
 }
 
 func (im Image) path(dir string) string { return filepath.Join(dir, "mmpanel-"+im.Digest) }
 func (im Image) valid(path string) bool {
 	fi, err := os.Lstat(path)
-	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0700 || fi.Size() > maxBinary {
+	if err != nil || !fi.Mode().IsRegular() || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0700) || fi.Size() > maxBinary {
 		return false
 	}
 	f, err := os.Open(path)
@@ -132,6 +141,20 @@ func (s Source) Stage(ctx context.Context, dir, base string, want Image, snapsho
 	return s.stage(ctx, dir, base, want, snapshot)
 }
 func (s Source) stage(ctx context.Context, dir, base string, want Image, snapshot func(context.Context, string) error) error {
+	return s.stageImage(ctx, dir, base, want, func() (string, error) {
+		backup, err := os.MkdirTemp(filepath.Dir(dir), "before-update-")
+		if err != nil {
+			return "", err
+		}
+		if err = snapshot(ctx, filepath.Join(backup, "mmpanel.db")); err != nil {
+			os.RemoveAll(backup)
+			return "", err
+		}
+		return filepath.Base(backup) + "/mmpanel.db", nil
+	})
+}
+
+func (s Source) stageImage(ctx context.Context, dir, base string, want Image, backup func() (string, error)) error {
 	st, err := Read(dir)
 	if err != nil {
 		return err
@@ -164,7 +187,7 @@ func (s Source) stage(ctx context.Context, dir, base string, want Image, snapsho
 		return err
 	}
 	if closeErr != nil || !checkBuild(f.Name()) || os.Chmod(f.Name(), 0700) != nil {
-		return errors.New("文件不是当前架构可用的 MMPanel 主控程序")
+		return errors.New("文件不是当前架构可用的 MMPanel 程序")
 	}
 	if os.Rename(f.Name(), want.path(dir)) != nil {
 		return diskErr
@@ -175,15 +198,9 @@ func (s Source) stage(ctx context.Context, dir, base string, want Image, snapsho
 			os.Remove(want.path(dir))
 		}
 	}()
-	backup, err := os.MkdirTemp(filepath.Dir(dir), "before-update-")
-	if err != nil {
-		return diskErr
-	}
-	if err = snapshot(ctx, filepath.Join(backup, "mmpanel.db")); err != nil {
-		os.RemoveAll(backup)
+	if st.Backup, err = backup(); err != nil {
 		return errors.New("更新前备份失败，已取消安装")
 	}
-	st.Backup = filepath.Base(backup) + "/mmpanel.db"
 	st.Pending = &want
 	st.Result = "pending"
 	st.At = time.Now().Unix()

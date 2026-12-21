@@ -166,6 +166,9 @@ func (a *API) localPlan(q tunnelChange, s *tunnelSettings, r *http.Request) (tun
 			}
 		}
 		p.Origin = b.Origin
+		if q.Kind == "status" {
+			return p, nil
+		}
 		key := panelBaseKey
 		if q.Kind == "sub" {
 			key = subBaseKey
@@ -187,11 +190,14 @@ func (a *API) localPlan(q tunnelChange, s *tunnelSettings, r *http.Request) (tun
 	}
 	for _, existing := range s.Bindings {
 		if existing.Host == q.Host {
-			return p, errors.New("面板和订阅须使用不同的域名")
+			return p, errors.New("面板、订阅与状态页须使用不同的域名")
 		}
 		if existing.Origin != origin {
 			return p, errors.New("主控监听地址已改变，请先核对已有绑定")
 		}
+	}
+	if q.Kind == "status" && (q.Host == requestHostname(r) || q.Host == tunnelHostname(a.st.GetSetting(panelBaseKey))) {
+		return p, errors.New("不能将面板或当前管理入口设为状态页域名")
 	}
 	if q.Kind == "sub" {
 		if q.Host == requestHostname(r) || q.Host == tunnelHostname(a.st.GetSetting(panelBaseKey)) {
@@ -230,7 +236,7 @@ func (a *API) hTunnelPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	host, err := normalizeCertDomain(req.Host, false, false)
 	if err != nil || strings.HasSuffix(host, tunnelSuffix) || !cfID.MatchString(req.ZoneID) ||
-		req.Kind != "panel" && req.Kind != "sub" || req.Action != "bind" && req.Action != "unbind" {
+		req.Kind != "panel" && req.Kind != "sub" && req.Kind != "status" || req.Action != "bind" && req.Action != "unbind" {
 		writeErr(w, 400, "请核对完整域名、区域、绑定用途和操作类型")
 		return
 	}

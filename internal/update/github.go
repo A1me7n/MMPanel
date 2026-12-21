@@ -87,9 +87,28 @@ func (s Source) get(ctx context.Context, path, accept string) (io.ReadCloser, er
 }
 
 func (s Source) Latest(ctx context.Context) (Release, error) {
+	return s.LatestForArch(ctx, runtime.GOARCH)
+}
+
+// A controller may manage machines with a different CPU architecture.
+func (s Source) LatestForArch(ctx context.Context, arch string) (Release, error) {
+	return s.releaseForArch(ctx, arch, "")
+}
+
+func (s Source) releaseForArch(ctx context.Context, arch, version string) (Release, error) {
+	if arch != "amd64" && arch != "arm64" {
+		return Release{}, errors.New("仅支持 Linux AMD64 和 ARM64 安装包")
+	}
+	path := "latest"
+	if version != "" {
+		if !versionRE.MatchString(version) || !semver.IsValid("v"+version) {
+			return Release{}, errors.New("主控版本号无效")
+		}
+		path = "tags/v" + version
+	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	rc, err := s.get(ctx, "latest", "application/vnd.github+json")
+	rc, err := s.get(ctx, path, "application/vnd.github+json")
 	if err != nil {
 		return Release{}, err
 	}
@@ -109,11 +128,14 @@ func (s Source) Latest(ctx context.Context) (Release, error) {
 		return Release{}, verErr
 	}
 	result := Release{Version: doc.Tag[1:], Notes: doc.Body}
+	if version != "" && version != result.Version {
+		return Release{}, errors.New("正式版与主控版本不一致，已停止升级")
+	}
 	if len(result.Notes) > 3000 {
 		result.Notes = result.Notes[:3000] + "…"
 	}
 	for _, a := range doc.Assets {
-		if a.Name != "mmpanel-linux-"+runtime.GOARCH {
+		if a.Name != "mmpanel-linux-"+arch {
 			continue
 		}
 		hash, ok := strings.CutPrefix(a.Digest, "sha256:")

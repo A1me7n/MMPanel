@@ -130,6 +130,10 @@ func (a *API) hPanelDomain(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "面板域名由 Tunnel 管理，请先在 Tunnel 中解绑")
 		return
 	}
+	if b := a.tunnel.Load().binding("status"); b != nil && tunnelHostname(origin) == b.Host {
+		writeErr(w, 409, "该域名已用于公开状态页")
+		return
+	}
 	if b := a.tunnel.Load().binding("sub"); b != nil && tunnelHostname(origin) == b.Host {
 		writeErr(w, 409, "该域名已用于 Tunnel 订阅")
 		return

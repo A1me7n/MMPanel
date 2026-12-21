@@ -104,22 +104,26 @@ func (a *API) acceptSample(c *agentConn, s monitor.Sample) {
 		if err := a.st.RecordSample(c.srvID, s); err != nil {
 			log.Printf("服务器 %d 监控数据保存失败: %v", c.srvID, err)
 		}
+		if err := a.st.RecordFleetSample(c.srvID, s); err != nil {
+			log.Printf("服务器 %d 主机流量保存失败: %v", c.srvID, err)
+		}
 	}
 }
 
 // Explicit allowlist: the dashboard never needs a server token.
 type nodeStatus struct {
-	ID          int64           `json:"id"`
-	Name        string          `json:"name"`
-	Address     string          `json:"address"`
-	Online      bool            `json:"online"`
-	LastSeen    int64           `json:"last_seen"`
-	Version     string          `json:"version"`
-	XrayRunning bool            `json:"xray_running"`
-	MonitorOnly bool            `json:"monitor_only"`
-	RTT         *float64        `json:"rtt_ms,omitempty"`
-	Latest      *monitor.Sample `json:"latest"`
-	Trend       []float64       `json:"trend"`
+	ID          int64               `json:"id"`
+	Name        string              `json:"name"`
+	Address     string              `json:"address"`
+	Online      bool                `json:"online"`
+	LastSeen    int64               `json:"last_seen"`
+	Version     string              `json:"version"`
+	XrayRunning bool                `json:"xray_running"`
+	MonitorOnly bool                `json:"monitor_only"`
+	RTT         *float64            `json:"rtt_ms,omitempty"`
+	Latest      *monitor.Sample     `json:"latest"`
+	Trend       []float64           `json:"trend"`
+	Fleet       *store.FleetSummary `json:"fleet"`
 	store.ServerMeta
 }
 
@@ -134,10 +138,16 @@ func (a *API) hMonitor(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "无法读取分组")
 		return
 	}
+	fleet, err := a.st.FleetSummaries(time.Now())
+	if err != nil {
+		writeErr(w, 500, "无法读取主机流量")
+		return
+	}
 	data := make([]nodeStatus, 0, len(servers))
 	for _, s := range servers {
 		row := nodeStatus{ID: s.ID, Name: s.Name, Address: s.Address, LastSeen: s.LastSeen, Version: s.AgentVer, ServerMeta: meta[s.ID]}
 		row.MonitorOnly = row.LastMonitorOnly
+		row.Fleet = fleet[s.ID]
 		if c := a.hub.Get(s.ID); c != nil {
 			c.mu.Lock()
 			row.Online = true
@@ -211,7 +221,10 @@ func (a *API) hServerMeta(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "服务器不存在")
 		return
 	}
-	var meta store.ServerMeta
+	var meta struct {
+		store.ServerMeta
+		Fleet *store.FleetSettings `json:"fleet"`
+	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&meta); err != nil {
 		writeErr(w, 400, "格式错误")
 		return
@@ -222,7 +235,14 @@ func (a *API) hServerMeta(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "分组、备注或到期日无效")
 		return
 	}
-	if err := a.st.SaveServerMeta(id, meta); err != nil {
+	if f := meta.Fleet; f != nil {
+		f.Location = strings.TrimSpace(f.Location)
+		if !f.Valid() {
+			writeErr(w, 400, "请检查经纬度、流量额度、统计方式、重置日和提醒阈值")
+			return
+		}
+	}
+	if err := a.st.SaveFleet(id, meta.ServerMeta, meta.Fleet); err != nil {
 		writeErr(w, 500, "保存失败")
 		return
 	}

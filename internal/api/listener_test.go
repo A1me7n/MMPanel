@@ -118,24 +118,31 @@ func TestOriginTLSAndHost(t *testing.T) {
 	if handshake(other, host) == nil || handshake(edge, "not-bound.example.test") == nil {
 		t.Fatal("untrusted TLS connection accepted")
 	}
+	var observed string
+	c.app.mux.HandleFunc("GET /api/test-peer", c.app.auth(func(w http.ResponseWriter, r *http.Request) {
+		observed = clientIP(r)
+	}))
 	call := func(peer, sni, httpHost, scheme string, status int) {
 		t.Helper()
-		r := httptest.NewRequest("GET", "https://"+httpHost+"/api/me", nil)
+		r := httptest.NewRequest("GET", "https://"+httpHost+"/api/test-peer", nil)
 		r.RemoteAddr = peer + ":123"
 		r.TLS.ServerName = sni
 		r.Header.Set("X-Forwarded-Proto", scheme)
 		r.Header.Set("X-Forwarded-For", "203.0.113.7")
 		r.Header.Set("CF-Connecting-IP", "192.0.2.12")
+		if clientIP(r) != peer {
+			t.Fatal("unverified forwarded headers trusted")
+		}
 		r.AddCookie(c.session)
 		rec := httptest.NewRecorder()
 		c.app.serveOrigin(rec, r)
 		if rec.Code != status {
 			t.Fatalf("unexpected HTTP %d", rec.Code)
 		}
-		if status == http.StatusOK && clientIP(r) != "192.0.2.12" {
+		if status == http.StatusOK && observed != "192.0.2.12" {
 			t.Fatal("unexpected client IP")
 		}
-		if status == 308 && rec.Header().Get("Location") != "https://"+host+"/api/me" {
+		if status == 308 && rec.Header().Get("Location") != "https://"+host+"/api/test-peer" {
 			t.Fatal("unexpected redirect")
 		}
 	}

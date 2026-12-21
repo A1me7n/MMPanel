@@ -29,6 +29,12 @@ import (
 const agentVersion = api.Version
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "terminal-setup" {
+		if err := runTerminalSetup(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "agent" {
 		runAgent(os.Args[2:])
 		return
@@ -322,7 +328,9 @@ func runAgent(args []string) {
 		log.Fatal("agent 需要 --master 和 --token")
 	}
 
+	var ops agentRuntime
 	if !*watch {
+		ops.start()
 		_ = wgTraffic()
 		go sbClashPoller()
 	}
@@ -332,14 +340,14 @@ func runAgent(args []string) {
 	wsURL = strings.TrimRight(wsURL, "/") + "/agent/ws"
 
 	for {
-		if err := agentSession(wsURL, *token, *xrayCfg, *xraySvc, *sbCfg, *sbSvc, *watch); err != nil {
+		if err := agentSession(wsURL, *token, *xrayCfg, *xraySvc, *sbCfg, *sbSvc, *watch, &ops); err != nil {
 			log.Printf("agent 断开: %v（3 秒后重连）", err)
 		}
 		time.Sleep(3 * time.Second)
 	}
 }
 
-func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch bool) error {
+func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch bool, ops *agentRuntime) error {
 	c, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Authorization": {"Bearer " + token}})
 	if err != nil {
 		return err
@@ -354,7 +362,16 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 		return c.WriteJSON(msg)
 	}
 	manager := newVPSManager(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc)
-	if err := send(map[string]any{"type": "hello", "version": agentVersion, "monitor_only": watch, "diagnostics": !watch, "vps_management": !watch && manager != nil}); err != nil {
+	caps := ops.capabilities(wsURL, watch)
+	var terminal api.TerminalSlot
+	defer terminal.Stop()
+	if caps != nil && manager != nil && strings.HasPrefix(wsURL, "wss://") && vpsSecure(wsURL) {
+		caps.TerminalUser = localAgentTerminalUser()
+	}
+	if err := send(map[string]any{"type": "hello", "version": agentVersion, "monitor_only": watch, "diagnostics": !watch, "vps_management": !watch && manager != nil, "agent_ops": caps}); err != nil {
+		return err
+	}
+	if err := ops.confirmTrial(c); err != nil {
 		return err
 	}
 	done := make(chan struct{})
@@ -393,6 +410,7 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 
 	for {
 		var m struct {
+			Upgrade   *update.Image        `json:"upgrade"`
 			Type      string               `json:"type"`
 			ID        string               `json:"id"`
 			Domain    string               `json:"domain"`
@@ -404,6 +422,7 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 			Files     []agentFile          `json:"files"`
 			Ports     []api.DiagnosticPort `json:"ports"`
 			VPS       *api.VPSRequest      `json:"vps"`
+			Terminal  *api.TerminalFrame   `json:"terminal"`
 		}
 		if err := c.ReadJSON(&m); err != nil {
 			return err
@@ -414,7 +433,26 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 			}
 			continue
 		}
+		if ops.upgrading.Load() && m.Type != "status" && m.Type != "traffic" {
+			if err := send(map[string]any{"type": "result", "id": m.ID, "ok": false, "msg": "Agent 正在升级，请等待回连"}); err != nil {
+				return err
+			}
+			continue
+		}
 		switch m.Type {
+		case "terminal":
+			if caps != nil && caps.TerminalUser != "" {
+				terminal.Handle(m.Terminal, caps.TerminalUser, openLocalAgentTerminal, func(f api.TerminalFrame) error {
+					return send(map[string]any{"type": "terminal", "terminal": f})
+				})
+			}
+		case "agent-probe":
+			ops.probe(caps, wsURL, m.ID, send)
+		case "agent-upgrade":
+			ops.upgrade(caps, m.Upgrade, m.ID, send)
+			if ops.upgrading.Load() {
+				terminal.Stop()
+			}
 		case "vps":
 			result := manager.handle(m.VPS)
 			_ = send(map[string]any{"type": "vps", "id": m.ID, "ok": result.Error == "", "vps": result})

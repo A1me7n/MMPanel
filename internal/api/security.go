@@ -38,6 +38,9 @@ func (a *API) webhookNotify(text string) {
 }
 
 func (a *API) notify(text string) {
+	c := a.channels()
+	text = c.format(text)
+	c.sendExtra(text)
 	a.tgNotify(text)
 	a.webhookNotify(text)
 }
@@ -171,17 +174,11 @@ func (a *API) hTOTPStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		return strings.TrimSpace(strings.Split(xff, ",")[0])
+	// Use the same verified identity for audit logs and authentication throttling.
+	if ip := subSource(r); ip.IsValid() {
+		return ip.String()
 	}
-	if cf := r.Header.Get("CF-Connecting-IP"); cf != "" {
-		return cf
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+	return r.RemoteAddr
 }
 
 func (a *API) hSecurityEvents(w http.ResponseWriter, r *http.Request) {

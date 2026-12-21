@@ -36,7 +36,7 @@ type ingressRule struct {
 
 func (s *tunnelSettings) rules() []ingressRule {
 	var rules []ingressRule
-	for _, kind := range []string{"panel", "sub"} {
+	for _, kind := range []string{"panel", "sub", "status"} {
 		b := s.binding(kind)
 		if b == nil {
 			continue
@@ -44,6 +44,8 @@ func (s *tunnelSettings) rules() []ingressRule {
 		rule := ingressRule{Hostname: b.Host, Service: b.Origin, OriginRequest: map[string]string{"httpHostHeader": s.originHost(kind)}}
 		if kind == "sub" {
 			rule.Path = "^/sub/"
+		} else if kind == "status" {
+			rule.Path = "^/($|api/public/status$)"
 		}
 		rules = append(rules, rule)
 	}
@@ -84,10 +86,13 @@ func isTunnelRequest(r *http.Request) bool {
 }
 
 // Go's ServeMux can canonicalize paths and interpret escaped separators.
-// Match only the two subscription endpoints before they reach the mux.
+// Match only the subscription endpoints and their health check before the mux.
 func validTunnelSubPath(r *http.Request) bool {
 	if r.Method != "GET" && r.Method != "HEAD" || r.URL.RawPath != "" {
 		return false
+	}
+	if r.URL.Path == "/sub/health" {
+		return true
 	}
 	if token, ok := strings.CutPrefix(r.URL.Path, "/sub/u/"); ok {
 		return subUUIDSyntax.MatchString(token)
@@ -106,7 +111,7 @@ func (a *API) tunnelRequest(w http.ResponseWriter, r *http.Request) *http.Reques
 	}
 	host := requestHostname(r)
 	var binding *tunnelBinding
-	for _, kind := range []string{"panel", "sub"} {
+	for _, kind := range []string{"panel", "sub", "status"} {
 		if host == s.originHost(kind) {
 			binding = s.binding(kind)
 			break

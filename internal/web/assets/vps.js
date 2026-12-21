@@ -11,12 +11,58 @@ const filters = {
 }
 const listening = {pass:'已监听',fail:'无外部监听',unknown:'监听未知'}
 const label = (labels,state) => Object.hasOwn(labels,state) ? labels[state] : '未确认'
-const service = (name,state,text) => `<div><small>${name}</small>
-  <strong class="${state==='active' ? 'vps-ok' : state==='failed' ? 'del' : ''}">${text || label(services,state)}</strong></div>`
+const actions = {start:'启动',stop:'停止',restart:'重启'}
+const serviceName = key => key==='xray'?'Xray':'sing-box'
+const adminFields = totp => `<label>当前管理员密码<input type="password" name="password" autocomplete="current-password" required></label>
+  ${totp?'<label>两步验证码<input name="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" required></label>':''}`
+
+export function terminalChoices({agent_terminal_user:user,agent_terminal_ref:ref,terminal},secure) {
+  if(!secure) return '<p class="muted">请从 HTTPS 面板或本机回环地址打开终端和服务操作。</p>'
+  const enabled=typeof user==='string' && user.trim() && user.trim()!=='root' && typeof ref==='string' && ref.trim()
+  return `<section class="vps-connect vps-note">
+    <div class="between">
+      <div><h3>浏览器终端</h3>
+        <small>${enabled?`Agent 已授权 · <code>${esc(user)}</code>`:'Agent 终端未启用'}</small>
+      </div>
+      <div class="row">
+        ${enabled?`<button type="button" data-agent-terminal class="pri">${icon('agentops')} Agent 终端</button>`:''}
+        ${terminal?`<button type="button" data-terminal>${icon('logs')} 手动 SSH</button>`:''}
+      </div>
+    </div>
+    ${enabled?'':`<details class="muted"><summary>如何免输 VPS 账号和密码</summary>
+      <p>升级完整管理 Agent，确保本机 SSH 服务可用。在可信的 VPS 控制台为专用普通用户授权一次，不能使用 root。</p>
+      <p>将 <code>ops</code> 换成已有的普通用户名，再执行以下命令。</p>
+      <p><code>sudo /usr/local/bin/mmpanel-agent terminal-setup --user ops</code></p>
+      <p>按提示在 VPS 上授权公钥，重启 Agent 后刷新本页。详见项目文档 <code>docs/terminal.md</code>。</p>
+    </details>`}
+  </section>`
+}
+
+export function agentTerminalFields(address,user,totp) {
+  return `<h3>Agent 终端</h3>
+    <div class="vps-note">
+      <small>将通过 Agent 连接</small>
+      <p><strong>${esc(user)}</strong> @ ${esc(address)}</p>
+      <p class="muted">仅需验证面板管理员身份。SSH 私钥保留在 VPS 上，无需输入 VPS 登录信息。</p>
+    </div>
+    ${adminFields(totp)}
+    <p class="muted">关闭窗口即断开，空闲 10 分钟自动退出。面板不保存终端内容。</p>
+    <label><input type="checkbox" name="confirm" required>已核对服务器和授权用户，允许 Agent 打开本次终端</label>`
+}
+
+function service(key,state,logs,control) {
+  const ops = state==='active'?['restart','stop']:['inactive','failed'].includes(state)?['start']:[]
+  return `<div><div class="between"><strong>${serviceName(key)}</strong>
+    <span class="${state==='active'?'vps-ok':state==='failed'?'del':'muted'}">${label(services,state)}</span></div>
+    ${logs ? `<div class="row" data-unit="${key}">
+      <button data-operation="logs">日志</button>
+      ${control?ops.map(op=>`<button data-operation="${op}" class="${op==='stop'?'del':''}">${actions[op]}</button>`).join(''):''}
+    </div>`:''}</div>`
+}
 
 export function manageVPS(server) {
   const path = '/api/servers/'+server.id+'/vps'
-  const box = modal(server.name+' · 服务与防火墙','<section class="vps-admin stack"></section>')
+  const box = modal(server.name+' · VPS 管理','<section class="vps-admin stack"></section>')
   const content = box.querySelector('.vps-admin')
   const error = box.querySelector('.error')
   const active = () => content.isConnected && box.open
@@ -47,17 +93,26 @@ export function manageVPS(server) {
           ${rw && action ? `<button data-rule="${i}" class="${action==='revoke'?'del':''}">${action==='revoke'?'撤销放行':'放行端口'}</button>` : '<small>只读</small>'}
         </article>`
       }
-      paint(`<div class="vps-services">
-        ${service('Xray',s.xray)}${service('sing-box',s.singbox)}
-        ${service('UFW',s.ufw,label({active:'已启用',inactive:'未启用'},s.ufw))}
+      const secure=data.secure && window.isSecureContext
+      const logs=secure && s.service_logs
+      paint(`${terminalChoices(s,secure)}
+      <div class="between"><h3>系统服务</h3>
+        <button type="button" data-refresh>${icon('refresh')} 刷新</button></div>
+      <div class="vps-services">
+        ${service('xray',s.xray,logs,s.service_control)}${service('sing-box',s.singbox,logs,s.service_control)}
       </div>
-      <div class="between"><h3>IPv4 入站规则</h3><button type="button" data-refresh>${icon('refresh')} 刷新</button></div>
+      ${secure && (!logs || !s.terminal || !s.service_control)?`<details class="muted"><summary>部分运维功能不可用</summary>
+          <p>请升级完整管理 Agent 至 0.21.0 或更高版本，确保通过 HTTPS 或回环地址接入。</p>
+          ${!s.service_control?'<p>服务操作要求以 root 运行 Agent 并使用默认的 xray 和 sing-box 单元。</p>':''}
+          ${!s.terminal?'<p>手动 SSH 需要可读取的 Ed25519 主机公钥。使用非标准端口时，请在 Agent 环境中设置 MMP_SSH_PORT。</p>':''}
+        </details>`:''}
+      <div class="between"><h3>IPv4 入站规则</h3><span class="muted">UFW · ${label({active:'已启用',inactive:'未启用'},s.ufw)}</span></div>
       ${addresses.length ? `<label>本机目标地址<select aria-label="本机 IPv4 地址">
           ${address?'':'<option disabled selected value="">请选择节点监听的本机地址</option>'}
           ${addresses.map(a=>`<option ${a===address?'selected':''}>${esc(a)}</option>`).join('')}
         </select></label>` : '<p class="muted">未找到可选择的本机 IPv4，请检查网卡配置。</p>'}
       ${s.ufw!=='active'?'<p class="muted">请在 VPS 核对 UFW 的安装与启用状态。面板不会自动启用或重置防火墙。</p>':''}
-      ${s.lock ? `<details class="vps-note muted"><summary>当前只读 · 如何允许管理</summary>
+      ${s.lock ? `<details class="vps-note muted"><summary>UFW 只读 · 如何允许管理</summary>
         ${s.lock==='transport'?'<p>请先将完整管理 Agent 的主控地址改为 HTTPS 或本机回环 IP。</p>':''}
         <p>确认保留 SSH 访问通道后，为以 root 运行的完整管理 Agent 配置环境变量 <code>MMP_ALLOW_UFW=1</code>，再重启该 Agent。标准安装可在 <code>/etc/mmpanel-agent.env</code> 中另起一行追加，保留原有令牌。</p>
         </details>` : ''}
@@ -69,6 +124,13 @@ export function manageVPS(server) {
       get('a').onclick=()=>box.close()
       if (get('select')) get('select').onchange=e=>refresh(e.target.value)
       button('[data-refresh]',()=>refresh())
+      button('[data-agent-terminal]',()=>terminal({agentUser:s.agent_terminal_user,ref:s.agent_terminal_ref},data.totp))
+      button('[data-terminal]',()=>terminal(s.terminal,data.totp))
+      for(const b of content.querySelectorAll('[data-operation]')) b.onclick=()=>{
+        const key=b.closest('[data-unit]').dataset.unit
+        if(b.dataset.operation==='logs') showLogs(key)
+        else changeService(key,b.dataset.operation,data.totp)
+      }
       button('[data-diagnose]',()=>diagnose(server.id))
       for (const b of content.querySelectorAll('[data-rule]')) b.onclick=()=>{
         const i=Number(b.dataset.rule), n=nodes[i]
@@ -79,6 +141,172 @@ export function manageVPS(server) {
       paint('<div class="between"><p>暂时无法获取 VPS 状态</p><button data-refresh>重新读取</button></div>')
       error.textContent=e.message
       button('[data-refresh]',()=>refresh(''))
+    }
+  }
+  async function showLogs(key) {
+    paint(`<div class="between"><h3>${serviceName(key)} · 服务日志</h3>${back()}</div>
+      <p class="muted">最近 40 条，按本地时间倒序显示。仅展示级别和事件分类，原文留在 VPS。</p>
+      <div class="vps-journal" role="status">正在读取…</div>
+      <div class="between"><label><input type="checkbox" data-warn>仅看警告和错误</label>
+        <button type="button" data-reload>${icon('refresh')} 刷新日志</button></div>`)
+    const list=get('.vps-journal'), filter=get('[data-warn]'), reload=get('[data-reload]')
+    button('[data-back]',()=>refresh())
+    reload.disabled=true
+    reload.onclick=()=>showLogs(key)
+    try {
+      const result=await api(path+'/service',{method:'POST',body:{service:key,action:'logs'}})
+      if (!active() || !list.isConnected) return
+      const entries=(result.logs || []).reverse()
+      const render=()=>{
+        const rows=entries.filter(e=>!filter.checked || e.priority<=4)
+        list.innerHTML=rows.map(e=>`<div>
+          <time>${esc(new Date(e.at*1000).toLocaleString())}</time>
+          <span class="${e.priority<=4?'warn':'muted'}">${e.priority<=3?'错误':e.priority===4?'警告':e.priority===7?'调试':'信息'}</span>
+          <span>${esc(e.event)}</span></div>`).join('') || '<p class="muted">没有匹配的日志记录</p>'
+      }
+      filter.onchange=render
+      render()
+    } catch(e) {
+      if(active() && list.isConnected) list.textContent=e.message
+    } finally { reload.disabled=false }
+  }
+  function changeService(key,action,totp) {
+    const name=serviceName(key), title=actions[action]+' '+name
+    paint(`<form class="stack"><h3>${title}</h3>
+      <div class="vps-note">${esc(server.name)} · ${key}.service
+        <p>${action==='start'?'将使用 VPS 上现有的配置启动服务，已配置的端口会恢复监听。':
+          action==='stop'?'停止后，此服务的所有节点将持续不可用，直到再次启动。':'重启会短暂中断此服务上所有节点的连接。'}</p>
+      </div>
+      ${adminFields(totp)}
+      <label><input type="checkbox" required>已核对服务器和影响范围</label>
+      <div class="between">${back()}<button type="submit" class="${action==='stop'?'del':'pri'}">确认${title}</button></div>
+    </form>`)
+    button('[data-back]',()=>refresh())
+    get('form').onsubmit=async e=>{
+      e.preventDefault()
+      const form=e.currentTarget, submit=get('[type=submit]')
+      if (submit.disabled) return
+      submit.disabled=true
+      get('[data-back]').disabled=true
+      submit.textContent='正在核对服务状态…'
+      try {
+        const request=api(path+'/service',{method:'POST',body:{service:key,action,...Object.fromEntries(new FormData(form))}})
+        form.reset()
+        const result=await request
+        if (!active()) return
+        toast(title+'成功，'+result.message)
+        await refresh()
+      } catch(e) {
+        if(!active()) return
+        paint(`<div class="between"><h3>${title}未确认</h3>${back()}</div>`)
+        error.textContent=e.message
+        button('[data-back]',()=>refresh())
+      } finally { form.reset() }
+    }
+  }
+  function terminal({fingerprint,port,agentUser,ref},totp) {
+    paint(`<form class="stack" autocomplete="off">
+      ${agentUser?agentTerminalFields(server.address,agentUser,totp):`
+      <h3>手动 SSH · ${esc(server.address)} · ${esc(port)}</h3>
+      <div class="vps-note">
+        <small>Agent 读取的 Ed25519 主机指纹</small><p class="mono">${esc(fingerprint)}</p>
+        <details class="muted"><summary>如何独立核对</summary>
+          在可信的 VPS 控制台运行 <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256</code>，核对 SHA256 指纹。不一致时请停止连接。
+        </details>
+      </div>
+      <div class="grid2">
+        <label>SSH 用户名<input name="username" required maxlength="64" placeholder="建议使用日常运维账户" autocapitalize="none" spellcheck="false"></label>
+        <label>SSH 登录方式<select data-method><option value="password">密码</option><option value="key">私钥文件</option></select></label>
+      </div>
+      <label data-secret>SSH 密码<input name="ssh" type="password" autocomplete="off" maxlength="1024" required></label>
+      <div class="grid2" data-key hidden>
+        <label>SSH 私钥 · 最多 16 KiB<input name="key" type="file"></label>
+        <label>私钥口令（可选）<input name="passphrase" type="password" autocomplete="off" maxlength="1024"></label>
+      </div>
+      ${adminFields(totp)}
+      <p class="muted">主控会在内存中使用本次 SSH 凭据。关闭窗口即断开，空闲 10 分钟自动退出。面板不保存凭据和终端内容。</p>
+      <label><input type="checkbox" required>已核对 VPS 主机指纹，授权主控连接此服务器</label>`}
+      <div class="between">${back()}<button class="pri" type="submit">验证并连接</button></div>
+    </form>`)
+    const form=get('form'), method=get('[data-method]'), fields=form.elements
+    let pending
+    button('[data-back]',()=>{
+      pending?.abort()
+      form.reset()
+      refresh()
+    })
+    if(method) method.onchange=()=>{
+      const useKey=method.value==='key'
+      get('[data-secret]').hidden=useKey
+      get('[data-key]').hidden=!useKey
+      fields.ssh.required=!useKey
+      fields.key.required=useKey
+      fields.ssh.value=fields.passphrase.value=fields.key.value=''
+    }
+    form.onsubmit=async e=>{
+      e.preventDefault()
+      const submit=get('[type=submit]')
+      if(submit.disabled || !form.reportValidity()) return
+      submit.disabled=true
+      error.textContent=''
+      submit.textContent='正在验证…'
+      const endpoint=path+'/terminal'
+      const body=agentUser?{mode:'agent',ref,confirm:fields.confirm.checked}:{fingerprint,port}
+      body.password=fields.password.value
+      body.code=fields.code?.value || ''
+      const credentials={}
+      const keyMode=method?.value==='key'
+      let file=keyMode?fields.key.files[0]:null
+      if(!agentUser) {
+        credentials.username=fields.username.value.trim()
+        if(keyMode) credentials.passphrase=fields.passphrase.value
+        else credentials.password=fields.ssh.value
+        fields.ssh.value=fields.passphrase.value=fields.key.value=''
+      }
+      fields.password.value=''
+      if(fields.code) fields.code.value=''
+      form.querySelector('[type=checkbox]').checked=false
+      const locked=form.querySelectorAll('input,select')
+      locked.forEach(field=>field.disabled=true)
+      pending=new AbortController()
+      const {signal}=pending
+      const clear=()=>{
+        file=null
+        body.password=body.code=''
+        for(const key of Object.keys(credentials)) credentials[key]=''
+      }
+      const cancel=()=>pending.abort()
+      box.addEventListener('close',cancel,{once:true})
+      signal.addEventListener('abort',clear,{once:true})
+      try {
+        if(keyMode && (!file || file.size>16384 || !file.size)) throw Error('请选择 16 KiB 以内的 SSH 私钥文件')
+        const {openTerminal}=await import('./terminal.js')
+        if(signal.aborted || !active() || !form.isConnected) return
+        const request=api(endpoint,{method:'POST',body,signal})
+        body.password=body.code=''
+        const {ticket}=await request
+        if(!ticket) throw Error('终端授权失败，请重新验证')
+        // Read private key bytes only after the panel has confirmed the admin.
+        if(file) credentials.privateKey=await file.text()
+        if(signal.aborted || !active() || !form.isConnected) return
+        form.reset()
+        openTerminal(box,content,endpoint,{...credentials,ticket},()=>refresh(),agentUser)
+      } catch(e) {
+        if(signal.aborted || !active()) return
+        if(!form.isConnected) {
+          paint(`<div class="between"><h3>无法打开终端</h3>${back()}</div>`)
+          button('[data-back]',()=>refresh())
+        }
+        error.textContent=e.message
+        submit.disabled=false
+        submit.textContent='验证并连接'
+      } finally {
+        clear()
+        locked.forEach(field=>field.disabled=false)
+        box.removeEventListener('close',cancel)
+        signal.removeEventListener('abort',clear)
+        pending=null
+      }
     }
   }
   async function preview(body) {
@@ -93,8 +321,7 @@ export function manageVPS(server) {
           <p class="mono">任意 IPv4 来源 → ${esc(p.address)}:${esc(n.port)} / ${esc(n.network.toUpperCase())}</p>
           <p>${allow?'本机将持续允许任意 IPv4 来源访问这个端口，可能产生公网流量。':'仅删除面板标记的这条规则，可能中断用户连接。其他规则仍可能允许访问。'}</p>
         </div>
-        <label>当前管理员密码<input type="password" name="password" autocomplete="current-password" required></label>
-        ${p.totp?'<label>两步验证码<input name="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" required></label>':''}
+        ${adminFields(p.totp)}
         <label><input type="checkbox" required>我已核对地址、协议和端口，确认修改本机 UFW</label>
         <p class="muted">预览两分钟内有效。每次只改一条规则，提交前将再次检查。</p>
         <div class="between">${back()}<button type="submit" class="${allow?'pri':'del'}">${allow?'确认放行':'确认撤销'}</button></div>
@@ -127,6 +354,9 @@ export function manageVPS(server) {
       button('[data-back]',()=>refresh())
     }
   }
-  box.addEventListener('close',()=>content.replaceChildren(),{once:true})
+  box.addEventListener('close',()=>{
+    get('form')?.reset()
+    content.replaceChildren()
+  },{once:true})
   return refresh('')
 }

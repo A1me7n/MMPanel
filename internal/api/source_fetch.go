@@ -148,6 +148,18 @@ type sourceNetwork struct {
 // Resolve each hop once. Reject the entire result on any forbidden address.
 // The transport dials only these IP literals, leaving Host and SNI untouched.
 func (n sourceNetwork) roundTrip(ctx context.Context, u *url.URL) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, errSourceURL
+	}
+	req.Header.Set("User-Agent", "v2rayN/7.0")
+	req.Header.Set("Accept", "text/plain, application/octet-stream, application/json, application/yaml, */*")
+	req.Header.Set("Accept-Encoding", "gzip")
+	return n.publicRequest(req)
+}
+
+func (n sourceNetwork) publicRequest(req *http.Request) (*http.Response, error) {
+	ctx, u := req.Context(), req.URL
 	blocked, _ := ctx.Value(sourceBlockedHosts{}).(map[string]bool)
 	host := strings.ToLower(u.Hostname())
 	if blocked[host] {
@@ -170,6 +182,9 @@ func (n sourceNetwork) roundTrip(ctx context.Context, u *url.URL) (*http.Respons
 	port := u.Port()
 	if port == "" {
 		port = "443"
+		if u.Scheme == "http" {
+			port = "80"
+		}
 	}
 	transport := &http.Transport{
 		Proxy: nil, DisableKeepAlives: true, DisableCompression: true,
@@ -190,13 +205,6 @@ func (n sourceNetwork) roundTrip(ctx context.Context, u *url.URL) (*http.Respons
 			return nil, errSourceNetwork
 		},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, errSourceURL
-	}
-	req.Header.Set("User-Agent", "v2rayN/7.0")
-	req.Header.Set("Accept", "text/plain, application/octet-stream, application/json, application/yaml, */*")
-	req.Header.Set("Accept-Encoding", "gzip")
 	res, err := transport.RoundTrip(req)
 	if err != nil {
 		return nil, errSourceNetwork
@@ -283,9 +291,17 @@ func fetchSource(ctx context.Context, rawURL string) ([]sub.Imported, int, error
 	if err := validateSourceURL(rawURL); err != nil {
 		return nil, 0, err
 	}
+	n, err := publicNetwork()
+	if err != nil {
+		return nil, 0, err
+	}
+	return n.fetch(ctx, rawURL)
+}
+
+func publicNetwork() (sourceNetwork, error) {
 	local, err := net.InterfaceAddrs()
 	if err != nil {
-		return nil, 0, errSourceAddress
+		return sourceNetwork{}, errSourceAddress
 	}
 	n := sourceNetwork{
 		lookup: net.DefaultResolver.LookupNetIP,
@@ -297,5 +313,5 @@ func fetchSource(ctx context.Context, rawURL string) ([]sub.Imported, int, error
 			n.local[p.Addr().Unmap()] = true
 		}
 	}
-	return n.fetch(ctx, rawURL)
+	return n, nil
 }

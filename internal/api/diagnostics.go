@@ -140,25 +140,30 @@ func (a *API) hDiagnose(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !a.diagnostics.start(id) {
-		writeErr(w, 429, "已有体检正在进行，请稍后重试")
+	result, code, reason := a.diagnoseNodes(r.Context(), id, wanted)
+	if reason != "" {
+		writeErr(w, code, reason)
 		return
+	}
+	writeJSON(w, result)
+}
+
+func (a *API) diagnoseNodes(parent context.Context, id, wanted int64) (map[string]any, int, string) {
+	if !a.diagnostics.start(id) {
+		return nil, 429, "已有体检正在进行，请稍后重试"
 	}
 	defer a.diagnostics.end(id)
 	srv, err := a.st.GetServer(id)
 	if err != nil || srv == nil {
-		writeErr(w, 404, "服务器不存在")
-		return
+		return nil, 404, "服务器不存在"
 	}
 	plan, err := a.serverConfig(id)
 	if err != nil {
-		writeErr(w, 500, "无法读取部署记录")
-		return
+		return nil, 500, "无法读取部署记录"
 	}
 	c := a.hub.Get(id)
 	if c != nil && c.readOnly() {
-		writeErr(w, 409, "仅监控模式不支持节点体检")
-		return
+		return nil, 409, "仅监控模式不支持节点体检"
 	}
 	var address, version string
 	var at int64
@@ -187,16 +192,14 @@ func (a *API) hDiagnose(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(nodes) == 0 && wanted != 0 {
-		writeErr(w, 404, "该 VPS 没有此启用或已部署的节点")
-		return
+		return nil, 404, "该 VPS 没有此启用或已部署的节点"
 	}
 	if len(nodes) > 32 {
-		writeErr(w, 400, "一次最多检查 32 个节点，请在节点行点击单项体检")
-		return
+		return nil, 400, "一次最多检查 32 个节点，请在节点行点击单项体检"
 	}
 	// The client never specifies a destination. Probe only the exact endpoint
 	// from a successful receipt, and never exercise revoked credentials.
-	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 40*time.Second)
 	defer cancel()
 	started := time.Now()
 	rows := make([]nodeCheck, len(nodes))
@@ -266,7 +269,7 @@ func (a *API) hDiagnose(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	workers.Wait()
-	writeJSON(w, map[string]any{"ok": true, "data": rows, "server": srv.Name, "address": address, "version": version, "applied_at": at, "duration_ms": time.Since(started).Milliseconds(), "target": target, "agent": srv.AgentVer, "online": c != nil})
+	return map[string]any{"ok": true, "data": rows, "server": srv.Name, "address": address, "version": version, "applied_at": at, "duration_ms": time.Since(started).Milliseconds(), "target": target, "agent": srv.AgentVer, "online": c != nil}, 200, ""
 }
 
 type endpointInfo struct {

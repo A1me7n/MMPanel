@@ -1,0 +1,36 @@
+.agent-ops .agent-line {
+  display:grid; align-items:center; gap:18px; padding:17px 0;
+  border-top:1px solid var(--line); overflow-wrap:anywhere; font-size:13px;
+}
+.agent-version {grid-template-columns:minmax(120px,1fr) 112px minmax(140px,1.5fr) 146px}
+.agent-probe {grid-template-columns:minmax(130px,1fr) minmax(260px,1fr) minmax(130px,.75fr) 64px}
+.agent-line>button,.agent-line>a {justify-self:end}
+.agent-line:last-child {padding-bottom:0}
+.agent-line small,.agent-choices small {display:block; margin-top:3px}
+.agent-metrics {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; font-variant-numeric:tabular-nums}
+.agent-trend {width:100%; max-width:210px; height:42px; fill:var(--acc)}
+.agent-trend .failed {fill:var(--red)}
+.agent-trend rect:hover {fill:var(--blue)}
+.agent-help {background:var(--soft); padding:14px 16px; border-radius:12px; font-size:13px; overflow-wrap:anywhere}
+.agent-help code,.agent-help p {display:block; margin-top:8px}
+.agent-help summary {display:list-item; color:var(--primary); font-weight:500}
+.agent-choices {display:grid; gap:8px; max-height:42vh; overflow:auto}
+.agent-choices label {padding:9px; background:var(--soft); border-radius:8px; overflow-wrap:anywhere}
+.agent-history {max-height:58vh}
+.agent-history thead {position:sticky; top:0; background:var(--surface)}
+.agent-ops {container-type:inline-size}
+.agent-shortcut {color:var(--primary)}
+td .agent-shortcut {margin-top:3px; padding:3px 0; border:0; background:none}
+.agent-shortcut .icon {height:15px; width:15px}
+.agent-upgrade {overflow-wrap:anywhere}
+#modal:has(.agent-upgrade) {width:min(630px,94vw)}
+.agent-upgrade form.stack {gap:12px}
+.agent-upgrade [data-copy-fingerprint] {padding:5px 9px; margin-top:8px}
+.agent-upgrade .agent-submit {position:sticky; bottom:-24px; background:var(--surface); border-top:1px solid var(--line); padding:14px 0}
+.agent-version [data-check] {white-space:nowrap}
+.agent-upgrade [role=status] {font-weight:600}
+.agent-upgrade .agent-help code {white-space:normal; overflow-wrap:anywhere}
+@container (max-width:790px) {
+  .agent-ops .agent-line {grid-template-columns:minmax(0,1fr) auto; gap:12px}
+  .agent-metrics {grid-column:1/-1; grid-row:2}
+}

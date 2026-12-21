@@ -25,14 +25,16 @@ import (
 )
 
 type vpsManager struct {
-	token     string
-	locked    string
-	run       func(...string) string
-	addresses func() []string
-	service   func(bool) vpsService
-	listeners func([]api.DiagnosticPort) []api.ListenerCheck
-	owns      func(vpsService, api.VPSNode, string) bool
-	pending   *ufwPlan
+	token      string
+	locked     string
+	run        func(...string) string
+	addresses  func() []string
+	service    func(bool) vpsService
+	operations *serviceOperations
+	terminal   func() *api.VPSTerminal
+	listeners  func([]api.DiagnosticPort) []api.ListenerCheck
+	owns       func(vpsService, api.VPSNode, string) bool
+	pending    *ufwPlan
 }
 
 type vpsService struct {
@@ -67,8 +69,12 @@ func newVPSManager(wsURL, token, xcfg, xsvc, sbcfg, sbsvc string) *vpsManager {
 	}
 	if !vpsSecure(wsURL) {
 		m.locked = "transport"
-	} else if os.Getenv("MMP_ALLOW_UFW") != "1" || os.Geteuid() != 0 {
-		m.locked = "disabled"
+	} else {
+		m.terminal = localTerminal
+		m.operations = newServiceOperations(xsvc, sbsvc)
+		if os.Getenv("MMP_ALLOW_UFW") != "1" || os.Geteuid() != 0 {
+			m.locked = "disabled"
+		}
 	}
 	return m
 }
@@ -82,13 +88,18 @@ func vpsSecure(endpoint string) bool {
 	return u.Scheme == "wss" || (u.Scheme == "ws" && ip.IsLoopback())
 }
 
+func vpsOutput(path string, args ...string) string {
+	out, _ := runVPS(3*time.Second, path, args...)
+	return out
+}
+
 // Only the local service configuration and validated values reach fixed
 // executables. stdout is bounded and never forwarded to the controller.
-func vpsOutput(path string, args ...string) string {
+func runVPS(timeout time.Duration, path string, args ...string) (string, bool) {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		path = strings.TrimPrefix(path, "/usr")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"}
@@ -96,9 +107,9 @@ func vpsOutput(path string, args ...string) string {
 	cmd.Stdout = &out
 	cmd.WaitDelay = 200 * time.Millisecond
 	if cmd.Run() != nil {
-		return ""
+		return "", false
 	}
-	return out.buf.String()
+	return out.buf.String(), true
 }
 
 func vpsIPv4s() []string {
@@ -269,6 +280,13 @@ func (m *vpsManager) inspect(req *api.VPSRequest) api.VPSReport {
 		return api.VPSReport{Error: "stale"}
 	}
 	r := api.VPSReport{Xray: m.service(false).state, SingBox: m.service(true).state, Addresses: ips, Address: addr, UFW: "unknown", Lock: m.locked}
+	if m.terminal != nil {
+		r.Terminal = m.terminal()
+	}
+	if m.operations != nil {
+		r.ServiceLogs = true
+		r.ServiceControl = m.operations.control
+	}
 	status := m.run("status", "verbose")
 	switch {
 	case strings.HasPrefix(status, "Status: active\n"):
@@ -307,6 +325,18 @@ func (m *vpsManager) handle(req *api.VPSRequest) api.VPSReport {
 	}
 	if req.Mode == "inspect" {
 		return m.inspect(req)
+	}
+	if req.Mode == "service" || req.Mode == "terminal" {
+		if m.token == "" || m.locked == "transport" {
+			return locked
+		}
+		if req.Mode == "service" {
+			return m.handleService(req)
+		}
+		if m.terminal != nil {
+			return api.VPSReport{Terminal: m.terminal()}
+		}
+		return api.VPSReport{Error: "unsupported"}
 	}
 	if m.locked != "" || m.token == "" {
 		return locked

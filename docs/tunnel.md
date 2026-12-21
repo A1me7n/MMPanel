@@ -1,11 +1,14 @@
-# 用 Cloudflare Tunnel 接入面板和订阅
+# 用 Cloudflare Tunnel 接入面板、订阅和状态页
 
 从 0.18.0 起，标准 Linux 主控可在「域名管理 → Cloudflare Tunnel」用一个 Cloudflare API 令牌完成接入。面板和订阅可以共用一条专用隧道。只绑定订阅时，面板原入口会保留。接入隧道无需升级 Agent。
 
 | 用途 | 公网示例 | 到达主控的请求 |
 | --- | --- | --- |
 | 面板 | `https://panel.example.com` | 登录页、管理接口及 Agent 的 `/agent/ws` 等 |
-| 订阅 | `https://sub.example.com` | 只允许读取 `/sub/{token}` 和 `/sub/u/{uuid}`。管理页和 API 返回 404 |
+| 订阅 | `https://sub.example.com` | 只允许读取 `/sub/{token}`、`/sub/u/{uuid}` 和无凭据回源检查 `/sub/health`。管理页和 API 返回 404 |
+| 状态页 | `https://status.example.com` | 0.21.0 起可选。只允许读取首页和 `/api/public/status`，未开启公开时返回 404 |
+
+状态页可以与其他两个域名共用隧道，必须使用独立主机名。绑定后去「服务监控 → 状态页」，选择项目、填写公开别名并保存，预览确认后启用。详见 [状态页与独立探测](service-monitor.md)。
 
 Cloudflare 负责公网 HTTPS，主控机上的 `cloudflared` 主动连接 Cloudflare，再转到同机回环 HTTP。向导不会另外开放公网监听，也不改节点域名、节点证书、端口或防火墙。请用独立子域名，检查边缘证书是否已覆盖，尤其注意多级子域名。
 

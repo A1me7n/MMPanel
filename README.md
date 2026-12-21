@@ -1,4 +1,8 @@
-# MMPanel · 0.18.1
+# MMPanel · 0.21.0
+
+**[0.21.0 正式版](https://github.com/A1me7n/MMPanel/releases/tag/v0.21.0)**　新增 [VPS 地图、流量统计和续费提醒](docs/monitor-fleet.md)、[服务监控和公开状态页](docs/service-monitor.md)、[多地探测与 Agent 在线升级](docs/agent-updates.md)。[Agent 终端](docs/terminal.md)经 VPS 本机一次授权后，可直接从浏览器连接，无需填写 VPS 凭据或开放公网 SSH。仅监控模式仍只上报指标。
+
+已有部署请先下载数据库备份，再到「配置 → 在线更新」[升级主控](docs/updates.md)。主控升级不会自动替换 Agent。符合条件的旧版完整管理 Agent 可在「服务器管理 → 升级 Agent」通过 SSH 完成首次升级，后续升级走 Agent 通道。使用下方一键安装命令会构建所克隆的源码。
 
 **0.18.1 更新**　[批量创建节点](docs/operations.md#多台-vps-批量部署)支持自定义方案、复制线路和逐台调整。可与推荐方案混选，每台每批最多 16 条。[在线更新](docs/updates.md)在新版本旁显示安装按钮，受限时直接说明原因和操作步骤。已有部署只需升级主控。
 
@@ -84,7 +88,7 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 
 1. 点击「添加并获取安装命令」，或在已有服务器旁点击「安装」。选择一种模式，检查主控地址和脚本后，在对应节点上执行生成的命令。
 2. 自动安装要求节点为 Linux，具备 Bash、curl、sudo 和 systemd。脚本从 `/bin/mmpanel` 获取主控正在使用的程序，主控与节点需要相同的操作系统和 CPU 架构。跨架构部署时请从相同版本源码为节点单独构建。
-3. 回到面板确认服务器在线、接入模式正确，本版 Agent 版本为 `0.18.1`。Agent 首次采样建立计数基线，通常约 5 秒后显示首批指标。
+3. 回到面板确认服务器在线、接入模式正确，本版 Agent 版本为 `0.21.0`。Agent 首次采样建立计数基线，通常约 5 秒后显示首批指标。
 
 **安装命令包含专属令牌。** 每台 VPS 单独登记，同一令牌只运行一个 Agent。轮换令牌会断开原连接，需更新节点凭据并重启服务。切换模式时先停用原 Agent 服务，避免两个进程反复抢占连接。
 
@@ -92,13 +96,15 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 
 ## 查看监控
 
-总览可切换卡片和列表，按名称、IP、备注搜索，按分组、在线状态或近期到期筛选。点击服务器名称查看详情。暂停页面刷新不会停止 Agent 采样。
+总览可切换卡片、列表和地图，按名称、IP、位置、备注搜索，按分组、在线状态、流量预警或近期到期筛选。点击服务器名称查看详情。暂停页面刷新不会停止 Agent 采样。
 
-- **服务与防火墙**入口在 VPS 详情和服务器管理。检查 Xray、sing-box 和 UFW，默认只读。管理员可在完整 Agent 主机上按需开启已部署节点的 IPv4 UFW 放行与撤销。详见 [VPS 管理](docs/vps.md)。
+- **VPS 管理**入口在 VPS 详情和服务器管理。完整管理 Agent 支持 [分类日志、服务启停和浏览器终端](docs/terminal.md)。在 VPS 本机为普通账号授权一次，即可通过「Agent 终端」连接，免填 VPS 凭据，无需公网 SSH。也可以选择「手动 SSH」。服务操作和两种终端都要验证面板管理员身份。UFW 默认只读，按需开启已部署节点的 IPv4 UFW 放行与撤销。详见 [VPS 管理](docs/vps.md)。
+- **服务监控**支持 HTTP(S)、面板回源、订阅导出、订阅回源、节点协议和 Cloudflare Tunnel 检查。可按小时查看结果、故障及恢复时间，选择公开别名后启用独立状态页。详见 [服务监控](docs/service-monitor.md)。
+- **节点运维**可从多台 VPS 比较到主控的连接质量，并逐台预览和确认 [Agent 更新](docs/agent-updates.md)。
 - **主机详情**展示 CPU、内存、Swap、系统负载、运行时间、操作系统、内核和架构。磁盘容量只统计根文件系统。
 - **网络**展示网卡累计收发字节、实时上下行速率和 TCP / UDP 在用套接字数。采样过滤回环和常见重复计数的虚拟接口。主控约每 15 秒通过 WebSocket Ping/Pong 测量到 Agent 的往返延迟，在历史曲线中显示有效样本的中位数和 P95。详情中的「一键体检」会按成功部署记录检查监听、防火墙、解析、证书和客户端实际连接。
 - **历史曲线**可选最近 15 分钟、1 小时、24 小时或 7 天，较长区间会抽样显示。Agent 每 5 秒采样，主控按接收时间记录。每条连接在内存中保留最近 180 个点，约 15 分钟，重连后重新积累。每台服务器每分钟最多保存一个样本到 SQLite，保留 7 天。
-- **资源告警**通过 Telegram 或 Webhook 发送。在「系统设置」为 CPU、内存、磁盘设置整数百分比阈值，范围为 1–100，填 0 停用。主控每分钟检查一次，连续 3 次达到阈值时发送告警，连续 3 次低于阈值时发送恢复通知。
+- **资源告警**支持 Telegram、Webhook、飞书、企业微信和 Resend 邮件。在「系统设置」为 CPU、内存、磁盘设置整数百分比阈值，范围为 1–100，填 0 停用。主控每分钟检查一次，连续 3 次达到阈值时发送告警，连续 3 次低于阈值时发送恢复通知。
 
 ## 完整管理功能
 
@@ -146,7 +152,7 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 
 1. **备份**时在「系统设置」下载数据库快照，另存当前二进制文件、服务单元、启动参数、节点配置和反向代理配置。数据库含证书私钥、令牌和 DNS 凭据，请加密保存并限制访问。
 2. **升级主控**时用新版本重新构建，停止旧进程，替换程序，沿用原来的 `-data` 路径和监听参数启动。检查登录和服务器列表。旧 Agent 可继续连接，但不会上报新增的系统指标。
-3. **逐台升级 Agent** 时先选一台旧节点，保留原服务器记录和令牌。默认安装的机器可从「服务器管理 → 安装」重新获取原模式的命令并在节点上执行。已有完整 Agent 的机器请选择「完整管理」，无需再安装仅监控服务。确认新版本已连接并能显示指标后再升级其余节点。
+3. **逐台升级 Agent** 时先选一台旧节点，保留原服务器记录和令牌。完整管理 Agent 优先使用[节点运维](docs/agent-updates.md)中的「升级 Agent」。仅监控模式和自定义服务按原方式维护。确认新版本已连接并能显示指标后再升级其余节点。
 4. **回滚**时停止对应服务，换回备份的二进制和服务配置。若需回退数据库，将升级前快照另存为干净数据目录下的 `mmpanel.db`，用旧版本指向该目录启动。核对数据和节点后再恢复访问，保留升级后的目录以便排查。
 
 如需保留自定义服务单元，可只替换程序。以下示例使用 0.18.1 完整 Agent 的默认路径。先将与节点架构匹配、已核对来源和版本的新程序放在节点当前目录的 `./mmpanel`。旧版可能仍与主控共用同一个文件，请先用 `systemctl cat mmpanel-agent` 检查 `ExecStart`，避免误替换主控。
@@ -205,6 +211,15 @@ sudo journalctl -u mmpanel-agent -n 30 --no-pager
 | PUT / DELETE | `/api/imports/{id}`、`/api/sources/{id}` | 修改或移除外部节点及来源 |
 | POST | `/api/sources/{id}/refresh` | 手动刷新，失败保留上一次成功的线路 |
 | GET | `/api/servers/{id}/vps` | 读取节点服务和 IPv4 UFW 规则 |
+| POST | `/api/servers/{id}/vps/service` | 服务分类日志、启停和重启 |
+| POST / WebSocket GET | `/api/servers/{id}/vps/terminal` | 申请一次性票据、连接 SSH |
+| GET / POST | `/api/watches` | 汇总服务、主机覆盖率和故障记录，新增监控 |
+| PUT / DELETE / POST | `/api/watches/{id}`、`/api/watches/{id}/run` | 修改、删除或立即检查 |
+| PUT / GET | `/api/watches/status`、`/api/watches/preview` | 选择状态页内容、管理员预览 |
+| GET / PUT / POST | `/api/watches/channels`、`/api/watches/channels/test` | 通知渠道配置和试发 |
+| GET / PUT / POST | `/api/agent-ops`、`/api/agent-ops/quality`、`/api/agent-ops/quality/run` | 运维状态、选择探测机、立即探测 |
+| POST | `/api/servers/{id}/agent-update/check`、`/api/servers/{id}/agent-update/apply` | 预览、确认单台 Agent 更新 |
+| POST | `/api/servers/{id}/agent-update/bootstrap/check`、`/api/servers/{id}/agent-update/bootstrap/apply` | 预览、确认通过 SSH 首次升级旧版 Agent |
 | POST | `/api/servers/{id}/vps/preview`、`/api/servers/{id}/vps/apply` | 预览并确认节点 UFW 操作 |
 | GET | `/api/update` | 主控版本、平台与更新状态 |
 | POST | `/api/update/check`、`/api/update/apply` | 检查 GitHub 正式版，确认校验、备份和安装 |

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="60">
+<title>{{.Title}}</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f7f9;color:#172e46;font:15px/1.6 system-ui,sans-serif}
+main{width:min(800px,92vw);margin:8vh auto}h1{font-size:clamp(24px,5vw,36px);margin:0 0 4px;overflow-wrap:anywhere}
+header,article div,footer,.key{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{margin-bottom:28px}small,footer,.key{color:#566e80;font-size:13px}section{background:white;border:1px solid #dce6eb;border-radius:18px;box-shadow:0 8px 32px #10204006;padding:0 5%}
+article{padding:23px 0}article+article{border-top:1px solid #e6edf2}strong{font-size:17px;overflow-wrap:anywhere}
+.hours{display:grid;grid-template-columns:repeat(24,1fr);gap:clamp(2px,.6vw,5px);margin-top:12px}
+.up{--color:#07866c}.down{--color:#ca434f}.partial{--color:#cd8a24}.unknown,.paused{--color:#95a9bd}
+i{display:inline-block;background:var(--color);border-radius:4px;vertical-align:middle;width:10px;height:10px}
+.hours i{width:100%;height:30px}.key{margin:18px auto;justify-content:flex-start;gap:18px}b{font-weight:500}footer{margin-top:22px}
+@media(prefers-color-scheme:dark){body{background:#0d1926;color:#e4edf7}section{background:#142437;border-color:#30465b}article+article{border-color:#30465b}small,.key,footer{color:#adc1d4}}
+</style>
+</head>
+<body>
+<main>
+<header><h1>{{.Title}}</h1><small>更新于 {{.Time}}</small></header>
+<section>
+{{range .Items}}
+<article>
+<div><strong>{{.Alias}}</strong><b><i class="{{.State}}"></i> {{label .State}}</b></div>
+<div class="hours" aria-label="24 个小时内的记录，由左到右为从早到晚">{{range .Hours}}<i class="{{.}}" title="{{label .}}"></i>{{end}}</div>
+</article>
+{{else}}<article>暂无公开服务</article>{{end}}
+</section>
+<div class="key"><span><i class="up"></i> 正常</span><span><i class="down"></i> 有异常</span><span><i class="partial"></i> 数据不全</span><span><i class="unknown"></i> 暂无数据</span></div>
+<footer><span>每格一小时，最右为本小时</span><span>每分钟自动刷新</span></footer>
+</main>
+</body>
+</html>

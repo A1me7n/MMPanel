@@ -8,11 +8,15 @@ import (
 
 	"github.com/gorilla/websocket"
 	"mmpanel/internal/monitor"
+	"mmpanel/internal/update"
 )
 
 // ---- 主控 ⇄ Agent 消息 ----
 
 type msgIn struct {
+	Terminal      *TerminalFrame              `json:"terminal,omitempty"`
+	AgentOps      *AgentCapabilities          `json:"agent_ops,omitempty"`
+	Timing        *PanelTiming                `json:"timing,omitempty"`
 	VPSManagement bool                        `json:"vps_management,omitempty"`
 	VPS           *VPSReport                  `json:"vps,omitempty"`
 	Diagnostics   bool                        `json:"diagnostics,omitempty"`
@@ -38,6 +42,8 @@ type fileSpec struct {
 }
 
 type msgOut struct {
+	Terminal  *TerminalFrame    `json:"terminal,omitempty"`
+	Upgrade   *update.Image     `json:"upgrade,omitempty"`
 	VPS       *VPSRequest       `json:"vps,omitempty"`
 	Ports     []DiagnosticPort  `json:"ports,omitempty"`
 	Type      string            `json:"type"` // apply / status / traffic / acme-http
@@ -52,20 +58,28 @@ type msgOut struct {
 }
 
 type agentConn struct {
-	canManageVPS bool
-	vpsMu        sync.Mutex
-	firewallPlan *firewallPlan // protected by vpsMu, scoped to this connection
-	canDiagnose  bool
-	srvID        int64
-	conn         *websocket.Conn
-	writeMu      sync.Mutex
-	mu           sync.Mutex
-	pending      map[string]chan msgIn
-	monitorOnly  bool
-	rtt          time.Duration
-	pongAt       time.Time
-	sentPing     time.Time
-	samples      []monitor.Sample
+	ops            AgentCapabilities
+	version        string
+	upgradeMu      sync.Mutex
+	upgradePlan    *agentUpdatePlan
+	bootstrapPlan  *agentBootstrapPlan // protected by upgradeMu, never holds credentials
+	canManageVPS   bool
+	vpsMu          sync.Mutex
+	firewallPlan   *firewallPlan   // protected by vpsMu, scoped to this connection
+	terminalTicket *terminalTicket // one use, protected by vpsMu
+	terminalRef    string
+	terminal       TerminalSlot
+	canDiagnose    bool
+	srvID          int64
+	conn           *websocket.Conn
+	writeMu        sync.Mutex
+	mu             sync.Mutex
+	pending        map[string]chan msgIn
+	monitorOnly    bool
+	rtt            time.Duration
+	pongAt         time.Time
+	sentPing       time.Time
+	samples        []monitor.Sample
 }
 
 func (a *agentConn) write(v any) error {
@@ -181,6 +195,7 @@ func (a *agentConn) dispatch(m msgIn) {
 
 // Hub 管理所有在线 Agent 连接
 type Hub struct {
+	ops   agentOpsRuntime
 	mu    sync.Mutex
 	conns map[int64]*agentConn
 }

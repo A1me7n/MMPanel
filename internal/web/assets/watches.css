@@ -1,0 +1,41 @@
+.wh{overflow-wrap:anywhere}
+.wh-totals{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.wh-totals .card{padding:16px 20px;color:var(--muted);font-size:13px}
+.wh-totals b{font-size:27px;letter-spacing:-.5px;color:var(--ink);margin-right:4px}
+.wh .wh-up{color:var(--primary)}
+.wh .wh-down{color:var(--red)}
+.wh .wh-partial{color:var(--gold)}
+.wh .wh-unknown{color:var(--muted)}
+.wh .tag{background:var(--soft)}
+.wh-nav{gap:3px}
+.wh-nav button{background:none;border-color:transparent}
+.wh-nav [aria-pressed=true]{background:color-mix(in srgb,var(--acc) 10%,transparent);color:var(--primary);font-weight:600}
+.wh-empty{padding-block:36px;align-items:center;text-align:center}
+.wh-empty .row{justify-content:center}
+.wh-row,.wh-event{border-top:1px solid var(--line);padding-top:16px}
+.wh-row{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(162px,1fr) minmax(240px,auto);gap:24px;align-items:center}
+.wh-row strong{font-size:16px}
+.wh-row .actions{margin-top:6px;gap:5px}
+.wh-row .actions button{padding:6px 9px}
+.wh-bars{display:grid;grid-template-columns:repeat(24,1fr);gap:clamp(2px,.22vw,5px);margin-top:7px}
+.wh-bars i{height:26px;border-radius:3px;background:currentColor}
+.wh-bars .wh-up{color:var(--acc)}
+.wh-bars .wh-down{background:repeating-linear-gradient(135deg,currentColor 0 3px,transparent 3px 4px)}
+.wh-bars .wh-unknown{color:var(--line)}
+.wh-event p{margin-block:5px;font-size:13px}
+.wh-select{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:center}
+.wh-select input:disabled{background:var(--soft)}
+@media(max-width:1080px){
+ .wh-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px 18px}
+ .wh-row>:last-child:not(.wh-history){grid-column:1/-1}
+}
+@media(max-width:680px){
+ .wh-totals{grid-template-columns:1fr 1fr;gap:8px}
+ .wh-totals .card{padding:10px 15px}
+ .wh-totals b{font-size:22px}
+ .wh-row,.wh-select{grid-template-columns:100%;gap:8px}
+ .wh-nav button{padding:7px}
+ .wh-empty{text-align:left;align-items:flex-start}
+ .wh-empty .row{justify-content:flex-start}
+ .wh .card:not(.wh-totals .card){padding:16px}
+}

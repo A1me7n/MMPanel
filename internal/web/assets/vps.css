@@ -1,5 +1,18 @@
-#modal:has(.vps-admin) {width:min(650px,95vw);overflow-wrap:anywhere}
+@import url('./vendor/xterm-xterm-6.0.0/xterm.css');
+#modal:has(.vps-admin) {width:min(680px,95vw);overflow-wrap:anywhere}
+#modal:has(.vps-terminal) {width:min(1080px,96vw)}
+.vps-terminal {width:100%;height:clamp(180px,60dvh,720px);overflow:hidden;padding:10px;border-radius:9px;background:#101b2a;overflow-wrap:normal;line-height:normal}
+.vps-terminal .xterm-helper-textarea {max-width:none}
+.vps-admin .vps-journal {overflow:auto;max-height:48dvh}
+.vps-journal>div {display:grid;grid-template-columns:1fr 48px 1fr;align-items:center;gap:9px;padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}
+.vps-journal time {font-size:12px;color:var(--muted)}
+.vps-admin details {margin-top:6px}
+.vps-connect small {display:block;margin-top:3px}
+.vps-connect code {user-select:all}
 .vps-services,.vps-node {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.vps-services {grid-template-columns:repeat(2,minmax(0,1fr))}
+.vps-services .row {margin-top:10px;gap:6px}
+.vps-services button {padding:5px 10px}
 .vps-services>div,.vps-note {border-radius:10px;padding:12px;background:var(--soft)}
 .vps-services strong {display:block;font-size:16px}
 .vps-ok {color:var(--primary)}
@@ -13,7 +26,9 @@
 .vps-admin .mono {font-size:12px}
 @media(max-width:500px) {
   #modal:has(.vps-admin) {padding:16px}
-  .vps-services {gap:6px}
+  .vps-connect .row {width:100%;gap:6px}
+  .vps-connect button {flex:1 1 auto;padding-inline:8px}
+  .vps-services {gap:6px;grid-template-columns:minmax(0,1fr)}
   .vps-services>div {padding:9px}
   .vps-services strong {font-size:14px}
   .vps-node {grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;font-size:13px;gap:6px}
