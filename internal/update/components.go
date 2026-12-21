@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +25,7 @@ import (
 type ComponentImage struct {
 	Name    string `json:"name"`
 	Arch    string `json:"arch"`
+	Musl    bool   `json:"musl,omitempty"`
 	Version string `json:"version"`
 	SHA256  string `json:"sha256"`
 	Size    int64  `json:"size"`
@@ -46,11 +48,17 @@ func (im ComponentImage) filename() string {
 	}
 	switch im.Name {
 	case "xray":
+		if im.Musl {
+			return ""
+		}
 		if im.Arch == "amd64" {
 			return "Xray-linux-64.zip"
 		}
 		return "Xray-linux-arm64-v8a.zip"
 	case "sing-box":
+		if im.Musl {
+			return "sing-box-" + im.Version + "-linux-" + im.Arch + "-musl.tar.gz"
+		}
 		return "sing-box-" + im.Version + "-linux-" + im.Arch + ".tar.gz"
 	}
 	return ""
@@ -66,11 +74,28 @@ func (im ComponentImage) UpgradeFrom(version string) bool {
 
 var errComponentRelease = errors.New("官方稳定版缺少匹配的架构、版本或 SHA-256 摘要，已停止操作")
 
+// Never write beyond the declared size. Read through EOF for the ZIP checksum
+// and reject any trailing data, including on responses without Content-Length.
+func copyComponentExact(dst io.Writer, r io.Reader, size, limit int64) error {
+	if size < 1 || size > limit {
+		return errComponentRelease
+	}
+	n, err := io.Copy(dst, io.LimitReader(r, size))
+	if err != nil || n != size {
+		return errComponentRelease
+	}
+	var extra [1]byte
+	if _, err := io.ReadFull(r, extra[:]); err != io.EOF {
+		return errComponentRelease
+	}
+	return nil
+}
+
 // Public upstream requests must never receive a private MMPanel release token.
-func (s Source) componentData(ctx context.Context, name string, id, limit int64) ([]byte, error) {
+func (s Source) componentData(ctx context.Context, name string, id, limit int64, dst io.Writer) error {
 	repo := componentRepo(name)
 	if repo == "" || limit < 1 || limit > maxBinary {
-		return nil, errComponentRelease
+		return errComponentRelease
 	}
 	asset, accept := "latest", "application/vnd.github+json"
 	if id > 0 {
@@ -78,34 +103,38 @@ func (s Source) componentData(ctx context.Context, name string, id, limit int64)
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", "https://api.github.com/repos/"+repo+"/releases/"+asset, nil)
 	if err != nil {
-		return nil, errComponentRelease
+		return errComponentRelease
 	}
 	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", "MMPanel-Components")
 	client := http.Client{Transport: s.Transport, Timeout: 75 * time.Second, CheckRedirect: redirect}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, errors.New("无法连接组件官方发布源")
+		return errors.New("无法连接组件官方发布源")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, errors.New("GitHub 暂未提供可用组件，请稍后再次检查")
+		return errors.New("GitHub 暂未提供可用组件，请稍后再次检查")
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || int64(len(raw)) > limit {
-		return nil, errComponentRelease
+	if id > 0 {
+		return copyComponentExact(dst, resp.Body, limit, maxBinary)
 	}
-	return raw, nil
+	// Release metadata has a size cap but no declared asset size.
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, limit+1))
+	if err != nil || n > limit {
+		return errComponentRelease
+	}
+	return nil
 }
 
-func (s Source) LatestComponent(ctx context.Context, name, arch string) (ComponentImage, error) {
+func (s Source) LatestComponent(ctx context.Context, name, arch string, musl bool) (ComponentImage, error) {
 	if componentRepo(name) == "" || (arch != "amd64" && arch != "arm64") {
 		return ComponentImage{}, errComponentRelease
 	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	raw, err := s.componentData(ctx, name, 0, 2<<20)
-	if err != nil {
+	var raw bytes.Buffer
+	if err := s.componentData(ctx, name, 0, 2<<20, &raw); err != nil {
 		return ComponentImage{}, err
 	}
 	var doc struct {
@@ -116,10 +145,10 @@ func (s Source) LatestComponent(ctx context.Context, name, arch string) (Compone
 			ID, Size            int64
 		}
 	}
-	if json.Unmarshal(raw, &doc) != nil || doc.Draft || doc.Prerelease || !strings.HasPrefix(doc.Tag, "v") {
+	if json.Unmarshal(raw.Bytes(), &doc) != nil || doc.Draft || doc.Prerelease || !strings.HasPrefix(doc.Tag, "v") {
 		return ComponentImage{}, errComponentRelease
 	}
-	im := ComponentImage{Name: name, Arch: arch, Version: doc.Tag[1:]}
+	im := ComponentImage{Name: name, Arch: arch, Musl: musl, Version: doc.Tag[1:]}
 	if im.filename() == "" {
 		return ComponentImage{}, errComponentRelease
 	}
@@ -142,41 +171,43 @@ func (s Source) LatestComponent(ctx context.Context, name, arch string) (Compone
 	return im, nil
 }
 
-// Run on the Agent. Re-resolve the release before using its asset ID, even
-// when an authenticated controller supplies a well-formed target and digest.
-func (s Source) ComponentBinary(ctx context.Context, im ComponentImage) ([]byte, error) {
-	if !im.valid() {
-		return nil, errComponentRelease
+// WriteComponent verifies the official archive in a trusted staging directory
+// before extracting to dst. The caller must discard dst on any error.
+func (s Source) WriteComponent(ctx context.Context, im ComponentImage, dir string, dst io.Writer) error {
+	if !im.valid() || dir == "" || dst == nil {
+		return errComponentRelease
 	}
-	current, err := s.LatestComponent(ctx, im.Name, im.Arch)
+	// Re-resolve the release on the Agent before using a controller's asset ID.
+	current, err := s.LatestComponent(ctx, im.Name, im.Arch, im.Musl)
 	if err != nil || current != im {
-		return nil, errComponentRelease
+		return errComponentRelease
 	}
-	raw, err := s.componentData(ctx, im.Name, im.AssetID, im.Size)
-	if err != nil || int64(len(raw)) != im.Size || fmt.Sprintf("%x", sha256.Sum256(raw)) != im.SHA256 {
-		return nil, errComponentRelease
+	archive, err := os.CreateTemp(dir, ".component-*")
+	if err != nil {
+		return errComponentRelease
 	}
-	return im.unpack(raw)
+	defer os.Remove(archive.Name())
+	defer archive.Close()
+
+	hash := sha256.New()
+	err = s.componentData(ctx, im.Name, im.AssetID, im.Size, io.MultiWriter(archive, hash))
+	if err != nil || fmt.Sprintf("%x", hash.Sum(nil)) != im.SHA256 {
+		return errComponentRelease
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return im.unpack(archive, dst)
 }
 
-// Read exactly one regular file into memory. Never materialize archive paths,
+// Stream exactly one regular file. Never materialize archive paths,
 // symlinks, scripts, or an extra file from either distribution.
-func (im ComponentImage) unpack(raw []byte) ([]byte, error) {
+func (im ComponentImage) unpack(archive io.ReaderAt, dst io.Writer) error {
 	const maxExe = 192 << 20
-	read := func(r io.Reader, n int64) ([]byte, error) {
-		if n < 1 || n > maxExe {
-			return nil, errComponentRelease
-		}
-		b, err := io.ReadAll(io.LimitReader(r, n+1))
-		if err != nil || int64(len(b)) != n {
-			return nil, errComponentRelease
-		}
-		return b, nil
-	}
 	if im.Name == "xray" {
-		z, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+		z, err := zip.NewReader(archive, im.Size)
 		if err != nil || len(z.File) > 256 {
-			return nil, errComponentRelease
+			return errComponentRelease
 		}
 		var found *zip.File
 		for _, file := range z.File {
@@ -184,45 +215,50 @@ func (im ComponentImage) unpack(raw []byte) ([]byte, error) {
 				continue
 			}
 			if !file.Mode().IsRegular() || found != nil {
-				return nil, errComponentRelease
+				return errComponentRelease
 			}
 			found = file
 		}
 		if found == nil {
-			return nil, errComponentRelease
+			return errComponentRelease
 		}
 		r, err := found.Open()
 		if err != nil {
-			return nil, errComponentRelease
+			return errComponentRelease
 		}
 		defer r.Close()
-		return read(r, int64(found.UncompressedSize64))
+		return copyComponentExact(dst, r, int64(found.UncompressedSize64), maxExe)
 	}
-	gz, err := gzip.NewReader(bytes.NewReader(raw))
+	gz, err := gzip.NewReader(io.NewSectionReader(archive, 0, im.Size))
 	if err != nil {
-		return nil, errComponentRelease
+		return errComponentRelease
 	}
 	defer gz.Close()
-	tr := tar.NewReader(io.LimitReader(gz, 256<<20))
-	var exe []byte
+	stream := &io.LimitedReader{R: gz, N: (256 << 20) + 1}
+	tr := tar.NewReader(stream)
+	found := false
 	for i := 0; i < 256; i++ {
 		h, err := tr.Next()
-		if err == io.EOF && len(exe) > 0 {
-			return exe, nil
+		if err == io.EOF && found {
+			// Tar can end before gzip has checked its trailer.
+			if _, err := io.Copy(io.Discard, stream); err != nil || stream.N == 0 {
+				return errComponentRelease
+			}
+			return nil
 		}
 		if err != nil {
-			return nil, errComponentRelease
+			return errComponentRelease
 		}
 		if h.Name != strings.TrimSuffix(im.filename(), ".tar.gz")+"/sing-box" {
 			continue
 		}
-		if h.Typeflag != tar.TypeReg || exe != nil {
-			return nil, errComponentRelease
+		if h.Typeflag != tar.TypeReg || found {
+			return errComponentRelease
 		}
-		exe, err = read(io.LimitReader(tr, h.Size), h.Size)
-		if err != nil {
-			return nil, err
+		if err := copyComponentExact(dst, tr, h.Size, maxExe); err != nil {
+			return err
 		}
+		found = true
 	}
-	return nil, errComponentRelease
+	return errComponentRelease
 }

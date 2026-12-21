@@ -6,7 +6,7 @@
 
 ## 安装和检查
 
-1. 在「服务器管理」添加服务器，点击「添加并获取安装命令」。已有记录点击「安装」。选择接入方式，展开「查看完整安装命令」，确认 VPS 能访问命令中的主控地址。
+1. 在「服务器管理」添加服务器，点击「添加并获取安装命令」。已有记录点击「安装」。如需从面板安装 Xray 或 sing-box，选择「完整管理」并勾选「允许安装和更新组件（Alpine）」。该选项默认关闭。展开「查看完整安装命令」，确认 VPS 能访问命令中的主控地址。
 2. 复制**新生成的命令**，直接粘贴到 Alpine 节点的 root `sh` 终端。非 root 用户可使用已获授权的 sudo 或 doas。命令会通过 apk 补装 curl 和 ca-certificates，无需 Bash。
 3. 回到面板，确认服务器在线、接入模式正确并能看到系统指标。若未上线，在 VPS 上按下表检查对应服务，再核对主控地址、架构和令牌是否有效。
 
@@ -28,13 +28,25 @@ rc-update del mmpanel-monitor default
 
 ## 部署线路前的准备
 
-仅监控模式无需安装线路组件。完整管理模式下，请先备份已有配置。Alpine 安装脚本不会安装代理内核或 WireGuard 工具，也不会修改防火墙或 IP 转发设置。
+仅监控模式无需安装线路组件。完整管理模式下，请先备份已有配置。安装 Agent 不会安装代理内核，也不修改防火墙和 IP 转发设置。所有线路预检都需要 Xray 和同名 OpenRC 服务。Hysteria2、AnyTLS 或 TUIC 还需要 sing-box 及其服务。
 
-- 当前所有线路预检都需要 `xray` 程序和同名 OpenRC 服务。使用 Hysteria2、AnyTLS 或 TUIC 时，还需安装 `sing-box` 程序及同名 OpenRC 服务。用 `rc-service xray status` 或 `rc-service sing-box status` 核对服务。
-- 确认服务读取的文件与 Agent 写入的文件一致。默认路径为 `/etc/xray/config.json` 和 `/etc/sing-box/config.json`。若某个组件仅在 `/usr/local/etc/` 下已有对应配置，Agent 会沿用该配置。部署时会覆盖托管配置并重启相关服务。
-- 按需配置开机自启、防火墙、云安全组和转发。WireGuard 需自行准备 `wg`、`wg-quick` 和内核支持。Snell、ShadowTLS 等依赖 systemd 的独立服务暂不支持部署。
+### 从面板安装 Xray 和 sing-box
 
-面板可查看和启停已安装的 Xray、sing-box 服务。组件安装与升级、UFW 规则写入和 journal 日志在 Alpine 上不可用，请在 VPS 本机维护。
+主控和完整管理 Agent 均需 v0.23.2 或更新版本。使用旧版安装脚本的 VPS 请先用新版命令重装 Agent，更新 OpenRC 服务脚本。勾选授权的命令仅适用于 Alpine，只授予本机权限，Agent 上线后还需在面板确认安装。
+
+1. 确认 Agent 以 root 运行并通过 WSS 连接主控。已有 Agent 可重新执行勾选授权后复制的新命令，也可在 `/etc/mmpanel-agent.env` 中设置 `MMP_ALLOW_COMPONENTS=1`，保留原令牌并执行 `rc-service mmpanel-agent restart`。
+2. 打开「VPS 管理 → 组件管理」，选择这台 VPS。在「管理 Agent 权限」中开启「组件变更」。任一侧未授权时，只能查看状态和检查版本。
+3. 在 Xray 卡片点击「检查稳定版」，核对目标、版本和 SHA-256。输入管理员密码及已启用的两步验证码，勾选并确认安装。按需为 sing-box 重复这一步。
+4. **首次安装后显示「已停止」是正常的。** Agent 只写入程序和 OpenRC 服务脚本，不创建或覆盖配置、不启动服务，也不设置开机自启。到「节点管理」添加或核对节点，保存后点击「复核部署」，确认下发。再用 `rc-service xray status` 或 `rc-service sing-box status` 检查服务。
+
+未勾选授权时重装 Agent 会保留原本机权限。若要撤销，请将 `MMP_ALLOW_COMPONENTS` 改为 `0` 并重启 Agent。也可以单独关闭面板的「组件变更」。
+
+### 已有组件和其他限制
+
+- [组件管理](components.md)只支持 `/usr/local/bin/` 下的同名程序、`/etc/init.d/` 下的 MMPanel 固定服务脚本和 `/etc/xray/config.json`、`/etc/sing-box/config.json`。请确保 OpenRC 的 `openrc-run` 和 `supervise-daemon` 可用。已有 apk 软件包和自定义服务请在本机维护。
+- 部署线路会覆盖托管配置并重启相关服务。自行安装的组件若只在 `/usr/local/etc/` 下已有对应配置，Agent 部署时会沿用该路径。请先核对服务读取的配置与 Agent 写入的文件一致。
+- 按需在 VPS 设置组件开机自启、防火墙和 IP 转发，另行核对云安全组。WireGuard 需自行准备 `wg`、`wg-quick` 和内核支持。Snell、ShadowTLS 等依赖 systemd 的独立服务暂不支持部署。
+- 面板可查看和启停已安装的 Xray、sing-box 服务。Alpine 暂不支持 UFW 规则写入和 journal 日志。
 
 ## 主控仍为 v0.23.0 时
 

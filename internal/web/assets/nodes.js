@@ -568,7 +568,7 @@ export async function reviewDeployment(server, refresh) {
       ${versionSummary(plan)}
       ${plan.status !== 'deploying' ? pendingTask(plan.task) : ''}
       ${preflightSummary(report)}
-      ${report?.checks.some(c => ['xray','sing-box'].includes(c.label) && c.state !== 'pass') ? `<a href="#/components/${server.id}">检查该 VPS 的组件版本</a>` : ''}
+      ${report?.checks.some(c => ['xray','sing-box'].includes(c.label) && c.state !== 'pass') ? `<a href="#/components/${server.id}">前往组件管理，检查或安装所需程序</a>` : ''}
       <details class="nd-config"><summary>查看最终配置（含敏感凭据）</summary><pre class="ops-log"></pre></details>
       ${historyList(plan)}
       ${!target.monitor_only ? versionList(plan, date) : ''}

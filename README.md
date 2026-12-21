@@ -1,6 +1,6 @@
-# MMPanel · v0.23.1
+# MMPanel · v0.23.2
 
-**[正式版与更新说明](https://github.com/A1me7n/MMPanel/releases/tag/v0.23.1)**　Linux 单文件安装包适用于 systemd 主机。按架构下载 [AMD64 / x86_64](https://github.com/A1me7n/MMPanel/releases/download/v0.23.1/MMPanel-install-linux-amd64.sh) 或 [ARM64 / aarch64](https://github.com/A1me7n/MMPanel/releases/download/v0.23.1/MMPanel-install-linux-arm64.sh)，[核对 SHA-256 后安装](docs/install.md#单文件离线包)。
+**[正式版与更新说明](https://github.com/A1me7n/MMPanel/releases/tag/v0.23.2)**　Linux 单文件安装包适用于 systemd 主机。按架构下载 [AMD64 / x86_64](https://github.com/A1me7n/MMPanel/releases/download/v0.23.2/MMPanel-install-linux-amd64.sh) 或 [ARM64 / aarch64](https://github.com/A1me7n/MMPanel/releases/download/v0.23.2/MMPanel-install-linux-arm64.sh)，[核对 SHA-256 后安装](docs/install.md#单文件离线包)。
 
 **[工作台与常用操作](docs/workspace.md)**　登录后查看 VPS、业务流量、待处理事项和最近部署。按 Ctrl+K 搜索菜单。[任务中心](docs/tasks.md)集中显示十类任务、下次执行时间和通知投递结果。完整清单见[本轮开发任务](docs/work-plan.md)。
 
@@ -111,7 +111,9 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 
 **安装命令包含专属令牌。** 每台 VPS 单独登记，同一令牌只运行一个 Agent。轮换令牌会断开原连接，需更新节点凭据并重启服务。切换模式时先停用原 Agent 服务，避免两个进程反复抢占连接。
 
-完整管理脚本会安装或替换 `/usr/local/bin/mmpanel-agent` 及对应服务，请先备份已有配置。在 systemd 节点上，脚本会尝试安装 Xray、sing-box 和 WireGuard 工具，并尝试开启 IPv4 转发。**Alpine 节点需自行准备线路组件、防火墙和转发规则**，详见 [Alpine 部署前检查](docs/alpine.md#部署线路前的准备)。
+完整管理脚本会安装或替换 `/usr/local/bin/mmpanel-agent` 及对应服务，请先备份已有配置。在 systemd 节点上，脚本会尝试安装 Xray、sing-box 和 WireGuard 工具，并尝试开启 IPv4 转发。
+
+**Alpine（OpenRC）** 可在复制完整管理命令前勾选「允许安装和更新组件（Alpine）」（默认关闭）。Agent 上线后，在「VPS 管理 → 组件管理」为目标 VPS 打开「组件变更」，检查稳定版并由管理员确认安装 Xray 或 sing-box。首次安装后服务保持停止，请到「节点管理」复核部署。WireGuard 工具、防火墙和转发规则需自行准备。详见 [Alpine 部署前检查](docs/alpine.md#部署线路前的准备)。
 
 仅监控脚本使用独立的 `/usr/local/bin/mmpanel-monitor`，不会安装线路组件。完整管理和仅监控分别通过 `/etc/mmpanel-agent.env` 和 `/etc/mmpanel-monitor.env` 向服务传入 `MMP_AGENT_TOKEN`。
 

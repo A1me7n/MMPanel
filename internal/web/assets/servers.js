@@ -46,22 +46,34 @@ async function install(s) {
   const box = modal(s.name+' · 接入 Agent', `<div class="stack">
     <label>接入方式<select><option value="monitor_command">仅监控 · 不管理节点配置</option><option value="command">完整管理 · 监控与配置下发</option></select></label>
     <p class="muted" data-description></p>
-    <p class="muted">主控和节点需同为 Linux，且 CPU 架构一致（amd64 或 arm64）。命令自动识别 systemd 或 Alpine（OpenRC），可直接在 Alpine 的 root 终端执行。</p>
+    <div data-components-option hidden>
+      <label><input type="checkbox" data-allow-components>允许安装和更新组件（Alpine）</label>
+      <p class="muted">勾选后命令仅适用于 Alpine（OpenRC）。本机授权后，还需在「管理 Agent 权限」开启「组件变更」。安装、更新或回退 Xray 和 sing-box 均需管理员确认。未勾选时，新装默认关闭，重装保留本机设置。</p>
+    </div>
+    <p class="muted">主控和节点需同为 Linux，且 CPU 架构一致（amd64 或 arm64）。可直接在 Alpine 的 root 终端执行。</p>
     <p class="muted">请确认节点能通过 HTTPS 访问主控。命令含专属令牌，请勿分享。切换模式前请先停用原服务，同一令牌只能连接一个 Agent。</p>
     <div class="between"><button class="del" data-rotate>轮换令牌</button><button class="pri" data-copy>复制命令</button></div>
     <details><summary>查看完整安装命令（含令牌）</summary><pre class="ops-long" tabindex="0"></pre></details>
   </div>`)
   const select = box.querySelector('select')
+  const option = box.querySelector('[data-components-option]')
+  const components = box.querySelector('[data-allow-components]')
   const command = box.querySelector('pre')
   const copy = box.querySelector('[data-copy]')
   function update() {
-    command.textContent = info[select.value]
+    const managed = select.value === 'command'
+    option.hidden = !managed || !info.alpine_components_command
+    if (option.hidden) components.checked = false
+    command.textContent = components.checked ? info.alpine_components_command : info[select.value]
     copy.textContent = '复制命令'
-    box.querySelector('[data-description]').textContent = select.value === 'monitor_command'
-      ? '以低权限服务 mmpanel-monitor 采集系统指标，不安装代理内核。'
-      : '将以 root 运行 mmpanel-agent，请先备份原配置。systemd 下会尝试安装 Xray、sing-box、WireGuard 工具并开启 IP 转发。Alpine 部署线路前需自行安装 Xray，按需安装 sing-box，脚本不改防火墙和 IP 转发。'
+    const description = box.querySelector('[data-description]')
+    description.textContent = managed
+      ? '将以 root 运行 mmpanel-agent，请先备份原配置。Alpine 安装命令不会安装代理内核，也不改防火墙和 IP 转发。'
+      : '以低权限服务 mmpanel-monitor 采集系统指标，不安装代理内核。'
+    if (managed && !components.checked) description.textContent += 'systemd 下会尝试安装 Xray、sing-box、WireGuard 工具并开启 IP 转发。'
   }
   select.onchange = update
+  components.onchange = update
   update()
   copy.onclick = async () => {
     const text = command.textContent

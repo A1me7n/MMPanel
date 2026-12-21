@@ -26,7 +26,7 @@ ref=$(git rev-parse HEAD) && sudo env MMPANEL_REF="$ref" bash ./install.sh
 
 ### 单文件离线包
 
-在 [v0.23.1 发布页](https://github.com/A1me7n/MMPanel/releases/tag/v0.23.1) 下载与 `uname -m` 对应的安装包和 `SHA256SUMS`，放在同一目录。`x86_64` 选 `MMPanel-install-linux-amd64.sh`，`aarch64` 选 `MMPanel-install-linux-arm64.sh`。首次安装前先用安全组限制管理入口，已有主控请先备份数据。
+在 [v0.23.2 发布页](https://github.com/A1me7n/MMPanel/releases/tag/v0.23.2) 下载与 `uname -m` 对应的安装包和 `SHA256SUMS`，放在同一目录。`x86_64` 选 `MMPanel-install-linux-amd64.sh`，`aarch64` 选 `MMPanel-install-linux-arm64.sh`。首次安装前先用安全组限制管理入口，已有主控请先备份数据。
 
 ```bash
 case "$(uname -m)" in

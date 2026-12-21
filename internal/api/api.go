@@ -499,10 +499,14 @@ func (a *API) hInstallCmd(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	cmd := agentInstallCommand(base, s.Token, false)
-	watch := agentInstallCommand(base, s.Token, true)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, map[string]any{"ok": true, "command": cmd, "monitor_command": watch, "token": s.Token})
+	writeJSON(w, map[string]any{
+		"ok":                        true,
+		"token":                     s.Token,
+		"command":                   agentInstallCommand(base, s.Token, installManaged),
+		"monitor_command":           agentInstallCommand(base, s.Token, installMonitor),
+		"alpine_components_command": agentInstallCommand(base, s.Token, installAlpineComponents),
+	})
 }
 
 // buildSpec 把数据库中的入站转成 xray.InboundSpec

@@ -259,6 +259,13 @@ func TestDeploymentPreflightCategories(t *testing.T) {
 
 func TestDeploymentPreflightOpenRC(t *testing.T) {
 	plan := &deploymentPlan{}
+	var missing deploymentPreflight
+	plan.describePreflight(&missing, PreflightRequest{Components: []string{"xray"}}, &PreflightReport{
+		OS: "linux", Arch: "amd64", OpenRC: true, Components: map[string]DeploymentComponent{"xray": {}},
+	})
+	if !missing.Blocked || len(missing.Checks) != 2 || !strings.Contains(missing.Checks[1].Detail, "组件管理") {
+		t.Fatal("missing OpenRC component resolution")
+	}
 	report := &PreflightReport{OS: "linux", Arch: "amd64", OpenRC: true, Components: map[string]DeploymentComponent{
 		"xray": {Installed: true, Version: "25.3.6"}, "sing-box": {ServiceUnavailable: true},
 		"shadow-tls": {Installed: true}, "snell-server": {}, "snell-server-v5": {},

@@ -398,7 +398,7 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 	if !watch {
 		hello["deployment_checks"] = true
 		hello["can_files"] = agentFilesEnabled(wsURL)
-		components := manager != nil && !ops.services.openRC
+		components := manager != nil
 		hello["components"] = components
 		hello["component_write"] = components && componentWritesAllowed(wsURL)
 		hello["last_task"] = ops.lastTask
@@ -511,11 +511,7 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 			}
 			_ = send(map[string]any{"type": "diagnostics", "id": m.ID, "ok": true, "checks": diagnoseListeners(m.Ports)})
 		case "component":
-			if ops.services.openRC {
-				_ = send(map[string]any{"type": "result", "id": m.ID, "ok": false, "msg": "unsupported"})
-				continue
-			}
-			status, code := handleComponent(m.Component, wsURL, cfgPath, svc, sbCfgPath, sbSvc)
+			status, code := ops.services.handleComponent(m.Component, wsURL, cfgPath, svc, sbCfgPath, sbSvc)
 			_ = send(map[string]any{"type": "result", "id": m.ID, "ok": code == "", "component": status, "msg": code})
 		case "deployment-check":
 			report := ops.services.deploymentPreflight(m.Preflight, svc, sbSvc)

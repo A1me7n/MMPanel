@@ -157,6 +157,8 @@ func (p *deploymentPlan) describePreflight(out *deploymentPreflight, req Preflig
 			out.add(name, "fail", "此独立服务需要 systemd，OpenRC 暂不支持自动部署")
 		case report.OpenRC && component.ServiceUnavailable && (name == "xray" || name == "sing-box"):
 			out.add(name, "fail", "请在节点安装对应的 OpenRC 服务脚本，并核对服务名和 rc-service 状态")
+		case report.OpenRC && !component.Installed && (name == "xray" || name == "sing-box"):
+			out.add(name, "fail", "未找到程序。可在「组件管理」授权安装，完成后再复核部署")
 		case component.Installed:
 			if componentVersion.MatchString(component.Version) {
 				out.add(name, "pass", "已安装 · "+component.Version)

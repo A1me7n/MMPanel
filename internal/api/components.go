@@ -14,6 +14,8 @@ import (
 )
 
 type ComponentStatus struct {
+	OpenRC         bool   `json:"openrc,omitempty"`
+	Musl           bool   `json:"musl,omitempty"`
 	Name           string `json:"name"`
 	Arch           string `json:"arch"`
 	Version        string `json:"version"`
@@ -44,7 +46,7 @@ func (req ComponentRequest) Valid() bool {
 	}
 	switch req.Mode {
 	case "upgrade":
-		return req.Image.Name == req.Name && req.Image.Arch == req.Before.Arch && req.Image.UpgradeFrom(req.Before.Version)
+		return req.Image.Name == req.Name && req.Image.Arch == req.Before.Arch && req.Image.Musl == req.Before.Musl && req.Image.UpgradeFrom(req.Before.Version)
 	case "rollback":
 		return req.Image == (update.ComponentImage{}) && req.Before.Previous != "" && req.Before.Version != "" && req.Before.PreviousDigest != req.Before.Digest
 	}
@@ -55,7 +57,7 @@ var componentHash = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var coreVersion = regexp.MustCompile(`^[0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8}$`)
 
 func (s ComponentStatus) valid(name string) bool {
-	if s.Name != name || !platformWord.MatchString(s.Arch) ||
+	if s.Name != name || s.Musl && name != "sing-box" || !platformWord.MatchString(s.Arch) ||
 		!slices.Contains([]string{"missing", "inactive", "active", "failed", "unknown"}, s.Service) ||
 		!slices.Contains([]string{"valid", "invalid", "missing", "unchecked"}, s.Config) ||
 		!slices.Contains([]string{"", "platform", "custom", "unsafe", "version", "service", "config", "backup"}, s.Reason) {
@@ -148,7 +150,7 @@ func (a *API) hComponent(w http.ResponseWriter, r *http.Request, action string) 
 		req.Mode = "rollback"
 		if !body.Rollback {
 			req.Mode = "upgrade"
-			image, err := a.hub.ops.source.LatestComponent(r.Context(), body.Name, before.Arch)
+			image, err := a.hub.ops.source.LatestComponent(r.Context(), body.Name, before.Arch, before.Musl)
 			if err != nil {
 				writeErr(w, 502, err.Error())
 				return
@@ -206,7 +208,8 @@ func (a *API) applyComponent(w http.ResponseWriter, r *http.Request, c *agentCon
 	defer cancel()
 	res, received := c.requestOperation(ctx, msgOut{Type: "component", Component: &req})
 	s := res.Component
-	if !received || !res.OK || s == nil || !s.valid(req.Name) || s.Reason != "" || s.Arch != req.Before.Arch ||
+	if !received || !res.OK || s == nil || !s.valid(req.Name) || s.Reason != "" || s.Arch != req.Before.Arch || s.OpenRC != req.Before.OpenRC ||
+		s.Musl != req.Before.Musl || req.Before.Service == "missing" && s.Service != "inactive" ||
 		s.Version != target || s.Config == "invalid" || s.Digest == "" || s.PreviousDigest != req.Before.Digest ||
 		req.Mode == "rollback" && s.Digest != req.Before.PreviousDigest ||
 		req.Before.Service == "active" && s.Service != "active" || a.hub.Get(id) != c {

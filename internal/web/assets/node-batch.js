@@ -397,6 +397,7 @@ export function batchWizard(ctx, current) {
           ${plan.warning ? `<p class="nd-notice">${esc(plan.warning)}</p>` : ''}
           ${plan.task ? `<p class="nd-notice">任务 · ${esc(plan.task.id)} · 版本 ${esc(plan.task.version)}</p>` : ''}
           ${preflightSummary(g.preflight)}
+          ${g.preflight?.checks.some(c => ['xray','sing-box'].includes(c.label) && c.state === 'fail') ? `<a href="#/components/${Number(g.server.id)}" target="_blank" rel="noopener">打开这台 VPS 的组件管理</a>` : ''}
           ${!plan.applied_version ? '<p class="nd-notice">首次部署，现有远端配置可能被覆盖。</p>' : ''}
           ${plan.changes?.some(c => !g.ids.includes(c.id)) ? '<p class="nb-prior">还有本批以外的变更，请逐项核对后手动勾选。</p>' : ''}
           ${changes(plan, g.ids)}

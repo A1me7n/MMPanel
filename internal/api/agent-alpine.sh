@@ -4,17 +4,21 @@ set -eu
 umask 077
 
 fail() { echo "$*" >&2; exit 1; }
-usage() { fail "用法：sh agent-alpine.sh --master https://panel.example.com --token 服务器令牌 [--monitor-only]"; }
+usage() { fail "用法：sh agent-alpine.sh --master https://panel.example.com --token 服务器令牌 [--monitor-only | --allow-components]"; }
 
-master= token= mode=agent
+master= token= mode=agent allow_components=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --master) [ "$#" -ge 2 ] || usage; master=$2; shift 2 ;;
-    --token) [ "$#" -ge 2 ] || usage; token=$2; shift 2 ;;
-    --monitor-only) mode=monitor; shift ;;
+    --master) [ -z "$master" ] && [ -n "${2-}" ] || usage; master=$2; shift 2 ;;
+    --token) [ -z "$token" ] && [ -n "${2-}" ] || usage; token=$2; shift 2 ;;
+    --monitor-only) [ "$mode" = agent ] || usage; mode=monitor; shift ;;
+    --allow-components) [ "$allow_components" = 0 ] || usage; allow_components=1; shift ;;
     *) usage ;;
   esac
 done
+if [ "$mode" = monitor ] && [ "$allow_components" = 1 ]; then
+  fail "仅监控模式不允许安装和更新组件"
+fi
 master=${master%/}
 case "$token" in *[!0-9a-fA-F]*) usage ;; esac
 [ "${#token}" -eq 32 ] || usage
@@ -123,9 +127,17 @@ if [ "$mode" = monitor ]; then
   [ "$(id -u "$user")" != 0 ] || fail "仅监控服务不能使用 root 身份"
 fi
 printf 'MMP_AGENT_TOKEN=%s\n' "$token" > "$stage/env"
+if [ "$mode" = agent ]; then
+  # With no explicit opt-in, keep a single, exact local grant on reinstall.
+  if [ "$allow_components" = 0 ] && [ -f "$envfile" ] &&
+     [ "$(sed -n '/^MMP_ALLOW_COMPONENTS=/p' "$envfile")" = MMP_ALLOW_COMPONENTS=1 ]; then
+    allow_components=1
+  fi
+  printf 'MMP_ALLOW_COMPONENTS=%s\n' "$allow_components" >> "$stage/env"
+fi
 if [ -f "$envfile" ]; then
   # Retain local restrictions on reinstall. Never source the env file as shell code.
-  sed '/^MMP_AGENT_TOKEN=/d' "$envfile" >> "$stage/env"
+  sed '/^MMP_AGENT_TOKEN=/d; /^MMP_ALLOW_COMPONENTS=/d' "$envfile" >> "$stage/env"
   cp -p "$envfile" "$stage/previous.env"
 fi
 cat > "$stage/init" <<UNIT
@@ -145,13 +157,21 @@ depend() {
   after firewall
 }
 start_pre() {
-  while IFS='=' read -r name value || [ -n "$name" ]; do
-    case "$name" in
-      MMP_AGENT_TOKEN|MMP_SSH_PORT|MMPANEL_FILES_DISABLED|MMPANEL_AGENT_TERMINAL_USER|MMPANEL_AGENT_PROBE)
-        export "$name=$value" ;;
+  # OpenRC adds its own helpers (ebegin, eend, ...) to PATH.
+  export PATH="/usr/local/bin:$PATH"
+  export MMPANEL_AGENT_UPDATE=0 MMP_ALLOW_COMPONENTS=0
+  component_setting=
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      MMP_AGENT_TOKEN=*|MMP_SSH_PORT=*|MMPANEL_FILES_DISABLED=*|MMPANEL_AGENT_TERMINAL_USER=*|MMPANEL_AGENT_PROBE=*)
+        export "$line" ;;
+      MMP_ALLOW_COMPONENTS=*)
+        if [ -n "$component_setting" ]; then component_setting=duplicate; else component_setting=$line; fi ;;
     esac
   done < "/etc/$RC_SVCNAME.env"
-  export MMPANEL_AGENT_UPDATE=0 MMP_ALLOW_COMPONENTS=0
+  if [ "$RC_SVCNAME" = mmpanel-agent ] && [ "$component_setting" = MMP_ALLOW_COMPONENTS=1 ]; then
+    export MMP_ALLOW_COMPONENTS=1
+  fi
   [ -n "$MMP_AGENT_TOKEN" ] || { eerror "Missing Agent token"; return 1; }
 }
 UNIT
@@ -176,5 +196,11 @@ rc-service "$service" status
 if [ "$enabled" = 0 ]; then rc-update add "$service" default; fi
 echo "$service 已启动，请在主控确认在线。查看状态：rc-service $service status"
 if [ "$mode" = agent ]; then
-  echo "未更改防火墙和 IP 转发。部署线路前请自行准备 Xray 和按需使用的 sing-box OpenRC 服务。"
+  if [ "$allow_components" = 1 ]; then
+    echo "已允许本机安装和更新组件。还需在面板开启「组件变更」权限，并由管理员逐次确认。"
+    echo "如需撤销，请在 $envfile 中设置 MMP_ALLOW_COMPONENTS=0 并执行 rc-service $service restart。"
+  else
+    echo "本机未授权组件变更。部署线路前请自行准备 Xray 和按需使用的 sing-box OpenRC 服务。"
+  fi
+  echo "此脚本不安装代理内核，也不更改防火墙和 IP 转发。"
 fi

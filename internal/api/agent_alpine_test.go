@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -64,7 +66,7 @@ func (f installerFixture) read(name string) string {
 	return string(data)
 }
 
-func (f installerFixture) run(ok bool, args ...string) {
+func (f installerFixture) run(ok bool, args ...string) string {
 	f.t.Helper()
 	ctx, cancel := context.WithTimeout(f.t.Context(), 15*time.Second)
 	defer cancel()
@@ -78,6 +80,7 @@ func (f installerFixture) run(ok bool, args ...string) {
 	if (err == nil) != ok || ctx.Err() != nil {
 		f.t.Fatalf("installer success expected %v, got %v: %s", ok, err, out)
 	}
+	return string(out)
 }
 
 // Keep file operations, validation, the generated start_pre and rollback real.
@@ -139,10 +142,15 @@ fake_service() (
     start)
       if [ -f fail_start ]; then rm fail_start; exit 96; fi
       RC_SVCNAME=$1
+      PATH="./openrc-helpers:$PATH"
+      MMP_ALLOW_COMPONENTS=1 MMPANEL_AGENT_UPDATE=1
       . "./etc/init.d/$1"
       start_pre || exit 97
       [ "$supervisor" = supervise-daemon ] && [ -f "$command" ] &&
-        [ "$MMPANEL_AGENT_UPDATE:$MMP_ALLOW_COMPONENTS" = 0:0 ] || exit 98
+        [ "$MMPANEL_AGENT_UPDATE" = 0 ] || exit 98
+      case ":$PATH:" in *:./usr/local/bin:*) ;; *) exit 98 ;; esac
+      case ":$PATH:" in *:./openrc-helpers:*) ;; *) exit 98 ;; esac
+      env | grep '^MMP_ALLOW_COMPONENTS=' > "$1.components" || exit 98
       echo "$command_user $command_args" > "$1.running"
       ;;
     *) exit 99 ;;
@@ -178,6 +186,13 @@ fake_service() (
 	run(false, alpineMaster, alpineToken[:31])
 	run(false, alpineMaster, alpineToken[:31]+"x")
 	run(false, alpineMaster, alpineToken, "--unknown")
+	run(false, alpineMaster, alpineToken, "--monitor-only", "--allow-components")
+	run(false, alpineMaster, alpineToken, "--allow-components", "--monitor-only")
+	run(false, alpineMaster, alpineToken, "--allow-components", "--allow-components")
+	run(false, alpineMaster, alpineToken, "--master", "https://other.example.test")
+	run(false, alpineMaster, alpineToken, "--token", alpineOtherToken)
+	run(false, alpineMaster, alpineToken+" --allow-components", "--monitor-only")
+	run(false, alpineMaster+"$(touch sourced)", alpineToken, "--monitor-only")
 	for _, master := range []string{"http://panel.example.test", "https://host:0", "https://host:65536", "https://host/path", "https://host\nhttps://host"} {
 		run(false, master, alpineToken)
 	}
@@ -187,7 +202,8 @@ fake_service() (
 	absent(agent, env, init)
 	f.write("candidate", amd64)
 	run(true, alpineMaster+"/", alpineToken)
-	if f.read(agent) != amd64 || f.read(env) != "MMP_AGENT_TOKEN="+alpineToken+"\n" ||
+	if f.read(agent) != amd64 || f.read(env) != "MMP_AGENT_TOKEN="+alpineToken+"\nMMP_ALLOW_COMPONENTS=0\n" ||
+		f.read("mmpanel-agent.components") != "MMP_ALLOW_COMPONENTS=0\n" ||
 		f.read("mmpanel-agent.running") != "root agent --master "+alpineMaster+"\n" ||
 		strings.Contains(f.read(init)+f.read("downloads"), alpineToken) {
 		t.Fatal("incorrect Agent installation or token exposed outside env file")
@@ -211,9 +227,10 @@ fake_service() (
 	f.write(env, oldEnv)
 	f.write("candidate", amd64+"next")
 	f.write("fail_start", "")
-	run(false, "https://new.example.test", alpineOtherToken)
+	run(false, "https://new.example.test", alpineOtherToken, "--allow-components")
 	absent("fail_start")
 	if f.read(agent) != amd64 || f.read(env) != oldEnv || f.read(init) != oldInit ||
+		f.read("mmpanel-agent.components") != "MMP_ALLOW_COMPONENTS=0\n" ||
 		f.read("mmpanel-agent.running") != "root agent --master "+alpineMaster+"\n" {
 		t.Fatal("failed reinstall did not restore original files and running service")
 	}
@@ -226,28 +243,80 @@ fake_service() (
 		f.read("mmpanel-agent.running") != "root agent --master https://[::1]:8443\n" {
 		t.Fatal("reinstall failed to rotate token and preserve local settings")
 	}
+	run(true, alpineMaster, alpineOtherToken, "--allow-components")
+	newEnv = strings.Replace(newEnv, "MMP_ALLOW_COMPONENTS=0", "MMP_ALLOW_COMPONENTS=1", 1)
+	if f.read(env) != newEnv || f.read("mmpanel-agent.components") != "MMP_ALLOW_COMPONENTS=1\n" {
+		t.Fatal("explicit grant must replace the old setting and reach the Agent process")
+	}
+	run(true, alpineMaster, alpineOtherToken)
+	if f.read(env) != newEnv || f.read("mmpanel-agent.components") != "MMP_ALLOW_COMPONENTS=1\n" {
+		t.Fatal("reinstall without the flag lost the local grant")
+	}
 	f.write("fail_start", "")
 	run(false, alpineMaster, alpineToken, "--monitor-only")
 	absent("fail_start", "account", "usr/local/bin/mmpanel-monitor", "etc/mmpanel-monitor.env", "etc/init.d/mmpanel-monitor")
 	run(true, alpineMaster, alpineToken, "--monitor-only")
 	if f.read("mmpanel-monitor.running") != "mmpanel-monitor agent --master "+alpineMaster+" --monitor-only\n" ||
+		f.read("mmpanel-monitor.components") != "MMP_ALLOW_COMPONENTS=0\n" ||
 		f.read("etc/mmpanel-monitor.env") != "MMP_AGENT_TOKEN="+alpineToken+"\n" || f.read(env) != newEnv ||
 		strings.Contains(f.read("etc/init.d/mmpanel-monitor")+f.read("downloads"), alpineToken) {
 		t.Fatal("monitor is not isolated from managed Agent")
+	}
+	// Restart using the generated service scripts, without reinstalling.
+	f.write("fixture.sh", mocks+"fake_service \"$1\" start\n")
+	f.write("etc/mmpanel-monitor.env", "MMP_AGENT_TOKEN="+alpineToken+"\nMMP_ALLOW_COMPONENTS=1\n")
+	f.run(true, "mmpanel-monitor")
+	if f.read("mmpanel-monitor.components") != "MMP_ALLOW_COMPONENTS=0\n" {
+		t.Fatal("monitor must ignore a local component grant")
+	}
+	for _, setting := range []string{"0", "1=", "1$(touch sourced)", "", "0\nMMP_ALLOW_COMPONENTS=1"} {
+		f.write(env, "MMP_AGENT_TOKEN="+alpineOtherToken+"\nMMP_ALLOW_COMPONENTS="+setting+"\n")
+		f.run(true, "mmpanel-agent")
+		absent("sourced")
+		if f.read("mmpanel-agent.components") != "MMP_ALLOW_COMPONENTS=0\n" {
+			t.Fatal("revoked or malformed local grant enabled component writes")
+		}
 	}
 }
 
 func TestAlpineBootstrapBlocksRemoteHTTP(t *testing.T) {
 	f := newInstallerFixture(t)
 	f.write("etc/alpine-release", "3.23")
-	f.write("fixture.sh", `
+	for _, mode := range []agentInstallMode{installManaged, installMonitor, installAlpineComponents} {
+		f.write("fixture.sh", `
 curl() { touch attempted; exit 1; }
 apk() { touch attempted; exit 1; }
 id() { echo 0; }
-`+strings.ReplaceAll(agentInstallCommand("http://panel.example.test", alpineToken, false), "/etc/", "./etc/"))
-	f.run(false)
-	if _, err := os.Stat(filepath.Join(f.root, "attempted")); !os.IsNotExist(err) {
-		t.Fatal("plaintext Alpine installation must stop before downloading anything")
+`+strings.ReplaceAll(agentInstallCommand("http://panel.example.test", alpineToken, mode), "/etc/", "./etc/"))
+		f.run(false)
+		if _, err := os.Stat(filepath.Join(f.root, "attempted")); !os.IsNotExist(err) {
+			t.Fatal("plaintext Alpine installation must stop before downloading anything")
+		}
+	}
+}
+
+func TestAgentInstallCommands(t *testing.T) {
+	c := newTestClient(t)
+	s, err := c.app.st.CreateServer("edge", "edge.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.login()
+	rec := c.request("GET", fmt.Sprintf("/api/servers/%d/install", s.ID), nil, 200)
+	var info struct {
+		Command    string
+		Monitor    string `json:"monitor_command"`
+		Components string `json:"alpine_components_command"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" ||
+		!strings.Contains(info.Command, "/agent.sh") || !strings.Contains(info.Monitor, "/monitor.sh") ||
+		strings.Contains(info.Command+info.Monitor, "--allow-components") ||
+		!strings.Contains(info.Components, "/agent.sh") || !strings.Contains(info.Components, "--allow-components") ||
+		!strings.Contains(info.Components, s.Token) {
+		t.Fatal("only the separate Alpine command may request component writes")
 	}
 }
 
@@ -256,13 +325,14 @@ id() { echo 0; }
 func TestAgentInstallerDispatch(t *testing.T) {
 	for _, tc := range []struct {
 		file, systemd, args string
-		monitor             bool
+		mode                agentInstallMode
 	}{
-		{"/agent.sh", agentSh, "--master " + alpineMaster + " --token " + alpineToken, false},
-		{"/monitor.sh", monitorScript, alpineMaster + " " + alpineToken, true},
+		{"/agent.sh", agentSh, "--master " + alpineMaster + " --token " + alpineToken, installManaged},
+		{"/monitor.sh", monitorScript, alpineMaster + " " + alpineToken, installMonitor},
+		{"/agent.sh", agentSh, "", installAlpineComponents},
 	} {
 		rec := httptest.NewRecorder()
-		serveAgentInstaller(rec, tc.monitor)
+		serveAgentInstaller(rec, tc.mode == installMonitor)
 		script := rec.Body.String()
 		if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" ||
 			!strings.HasPrefix(script, "#!/bin/sh\n") || !strings.Contains(script, alpineAgentScript) ||
@@ -276,28 +346,46 @@ func TestAgentInstallerDispatch(t *testing.T) {
 		).Replace(script)
 		f := newInstallerFixture(t)
 		f.write("response", script)
-		cmd := agentInstallCommand(alpineMaster, alpineToken, tc.monitor)
+		cmd := agentInstallCommand(alpineMaster, alpineToken, tc.mode)
 		f.write("fixture.sh", `
 PATH=/usr/bin:/bin
 id() { echo 0; }
 apk() { echo "$*" > packages; }
 mktemp() { command mktemp ./install.XXXXXX; }
 curl() {
+  touch downloaded
   case "$*" in *" `+alpineMaster+tc.file+` -o "*) ;; *) exit 91;; esac
   while [ "$1" != -o ]; do shift; done
   cp response "$2"
   [ ! -f fail_download ]
 }
 `+strings.ReplaceAll(cmd, "/etc/", "./etc/"))
-		f.run(true)
-		if f.read("invoked") != "systemd "+tc.args+"\n" {
-			t.Fatalf("wrong systemd arguments for %s", tc.file)
+		if tc.mode == installAlpineComponents {
+			if out := f.run(false); !strings.Contains(out, "Alpine") {
+				t.Fatal("expected an explicit Alpine-only message on systemd")
+			}
+			if _, err := os.Stat(filepath.Join(f.root, "downloaded")); !os.IsNotExist(err) {
+				t.Fatal("Alpine-only command downloaded a script on systemd")
+			}
+			direct := newInstallerFixture(t)
+			direct.write("fixture.sh", script)
+			if out := direct.run(false, "--master", alpineMaster, "--token", alpineToken, "--allow-components"); !strings.Contains(out, "Alpine") {
+				t.Fatal("direct systemd install must reject --allow-components")
+			}
+		} else {
+			f.run(true)
+			if f.read("invoked") != "systemd "+tc.args+"\n" {
+				t.Fatalf("wrong systemd arguments for %s", tc.file)
+			}
 		}
 		f.write("etc/alpine-release", "3.22")
 		f.run(true)
 		want := "--master " + alpineMaster + " --token " + alpineToken
-		if tc.monitor {
+		switch tc.mode {
+		case installMonitor:
 			want = "--monitor-only " + want
+		case installAlpineComponents:
+			want += " --allow-components"
 		}
 		if f.read("invoked") != "alpine "+want+"\n" ||
 			!strings.Contains(f.read("packages"), "ca-certificates curl") {
@@ -308,6 +396,15 @@ curl() {
 		f.run(false)
 		if f.read("invoked") != "" {
 			t.Fatalf("executed %s after failed download", tc.file)
+		}
+		if tc.mode == installMonitor {
+			f.write("fixture.sh", script)
+			f.run(false, alpineMaster)
+			f.run(false, alpineMaster, alpineToken, "--allow-components")
+			f.run(false, alpineMaster, alpineToken, "--master", "https://other.example.test")
+			if f.read("invoked") != "" {
+				t.Fatal("monitor.sh forwarded invalid arguments to the Alpine installer")
+			}
 		}
 	}
 }

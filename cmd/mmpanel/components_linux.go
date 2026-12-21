@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"mmpanel/internal/api"
@@ -31,11 +33,52 @@ func trustedComponentPath(path string) bool {
 	return os.IsNotExist(err) || err == nil && info.Mode().IsRegular() && localTerminalTrusted(info) && info.Mode()&(os.ModeSetuid|os.ModeSetgid) == 0
 }
 
-func coreFile(path string) []byte {
+func openCoreFile(path string) (*os.File, int64) {
 	if !trustedComponentPath(path) {
+		return nil, 0
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, 0
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || !localTerminalTrusted(info) || info.Size() < 1 || info.Size() > 192<<20 {
+		f.Close()
+		return nil, 0
+	}
+	return f, info.Size()
+}
+
+func copyCore(path string) componentWriter {
+	return func(dst io.Writer) error {
+		f, size := openCoreFile(path)
+		if f == nil {
+			return os.ErrInvalid
+		}
+		defer f.Close()
+		if n, err := io.Copy(dst, io.LimitReader(f, size+1)); err != nil || n != size {
+			return os.ErrInvalid
+		}
 		return nil
 	}
-	return localTerminalFile(path, 192<<20, false)
+}
+
+// Inspect the installed executable and backup without keeping extra copies
+// of both images in memory while a replacement is staged.
+func coreFingerprint(path string) string {
+	f, size := openCoreFile(path)
+	if f == nil {
+		return ""
+	}
+	defer f.Close()
+	if !coreELF(io.NewSectionReader(f, 0, size), runtime.GOARCH) {
+		return ""
+	}
+	h := sha256.New()
+	if n, err := io.Copy(h, io.LimitReader(f, size+1)); err != nil || n != size {
+		return ""
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
 func coreCommand(timeout time.Duration, bin string, args ...string) (string, bool) {
@@ -102,24 +145,42 @@ func coreConfigCheck(name, bin, cfg string) bool {
 	return ok
 }
 
-func inspectCore(name, bin, cfg, svc, unit string) api.ComponentStatus {
-	s := api.ComponentStatus{Name: name, Arch: runtime.GOARCH, Config: "unchecked", Service: "unknown"}
+func (services agentServices) inspectCore(name, bin, cfg, svc, unit string) api.ComponentStatus {
+	s := api.ComponentStatus{Name: name, Arch: runtime.GOARCH, Config: "unchecked", Service: "unknown", OpenRC: services.openRC}
 	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
 		s.Reason = "platform"
 		return s
 	}
-	if svc != name || cfg != "/usr/local/etc/"+name+"/config.json" ||
-		bin != "/usr/local/bin/"+name && bin != "/usr/bin/"+name {
+	if svc != name || !services.openRC && (cfg != "/usr/local/etc/"+name+"/config.json" ||
+		bin != "/usr/local/bin/"+name && bin != "/usr/bin/"+name) {
 		s.Reason = "custom"
 		return s
 	}
-	for _, path := range []string{bin, bin + ".mmpanel-prev", bin + ".mmpanel-prev.sha256", unit, "/usr/bin/systemctl"} {
+	for _, path := range []string{bin, bin + ".mmpanel-prev", bin + ".mmpanel-prev.sha256", unit} {
 		if !trustedComponentPath(path) {
 			s.Reason = "unsafe"
 			return s
 		}
 	}
-	s.Service = vpsServiceStatus(cfg, svc).state
+	if services.openRC {
+		if name == "sing-box" {
+			// The generic Linux archive may require glibc. Fail closed if
+			// upstream doesn't provide a matching musl release for Alpine.
+			_, err := os.Stat("/etc/alpine-release")
+			s.Musl = err == nil
+		}
+		h := componentSwitch{bin: bin, unit: unit, config: cfg}
+		s.Service, s.Reason = services.inspectOpenRCService(name, h)
+		if s.Reason != "" {
+			return s
+		}
+	} else {
+		if !trustedComponentPath("/usr/bin/systemctl") {
+			s.Reason = "unsafe"
+			return s
+		}
+		s.Service = vpsServiceStatus(cfg, svc).state
+	}
 	if s.Service != "active" && s.Service != "inactive" && s.Service != "failed" && s.Service != "missing" {
 		s.Service, s.Reason = "unknown", "service"
 		return s
@@ -128,8 +189,8 @@ func inspectCore(name, bin, cfg, svc, unit string) api.ComponentStatus {
 		s.Config = "missing"
 	}
 	if _, err := os.Lstat(bin); !os.IsNotExist(err) {
-		data := coreFile(bin)
-		if !matchesCoreArchitecture(data, runtime.GOARCH) {
+		digest := coreFingerprint(bin)
+		if digest == "" {
 			s.Reason = "platform"
 			return s
 		}
@@ -138,7 +199,7 @@ func inspectCore(name, bin, cfg, svc, unit string) api.ComponentStatus {
 			s.Reason = "version"
 			return s
 		}
-		s.Version, s.Digest = version, coreDigest(data)
+		s.Version, s.Digest = version, digest
 		if s.Config != "missing" {
 			if coreConfigCheck(name, bin, cfg) {
 				s.Config = "valid"
@@ -147,7 +208,7 @@ func inspectCore(name, bin, cfg, svc, unit string) api.ComponentStatus {
 			}
 		}
 	}
-	if s.Service != "missing" && !serviceUsesCore(name, bin, cfg) || s.Service == "active" && !activeCore(name, bin, cfg) {
+	if !services.openRC && s.Service != "missing" && !serviceUsesCore(name, bin, cfg) || s.Service == "active" && !services.coreRunning(name, bin, cfg) {
 		s.Reason = "service"
 		return s
 	}
@@ -157,9 +218,8 @@ func inspectCore(name, bin, cfg, svc, unit string) api.ComponentStatus {
 	}
 	prev := bin + ".mmpanel-prev"
 	if _, err := os.Lstat(prev); !os.IsNotExist(err) {
-		old := coreFile(prev)
-		digest := coreDigest(old)
-		if s.Version == "" || !matchesCoreArchitecture(old, runtime.GOARCH) || digest != string(localTerminalFile(prev+".sha256", 64, false)) {
+		digest := coreFingerprint(prev)
+		if s.Version == "" || digest == "" || digest != string(localTerminalFile(prev+".sha256", 64, false)) {
 			s.Reason = "backup"
 			return s
 		}
@@ -173,7 +233,7 @@ func inspectCore(name, bin, cfg, svc, unit string) api.ComponentStatus {
 	return s
 }
 
-func handleComponent(req *api.ComponentRequest, wsURL, xcfg, xsvc, scfg, ssvc string) (api.ComponentStatus, string) {
+func (services agentServices) handleComponent(req *api.ComponentRequest, wsURL, xcfg, xsvc, scfg, ssvc string) (api.ComponentStatus, string) {
 	if req == nil || !req.Valid() {
 		return api.ComponentStatus{}, "stale"
 	}
@@ -187,8 +247,11 @@ func handleComponent(req *api.ComponentRequest, wsURL, xcfg, xsvc, scfg, ssvc st
 		bin = "/usr/local/bin/" + name
 	}
 	unit := "/etc/systemd/system/" + name + ".service"
+	if services.openRC {
+		unit = "/etc/init.d/" + name
+	}
 	h := componentSwitch{bin: bin, unit: unit, config: cfg}
-	h.current = func() api.ComponentStatus { return inspectCore(name, bin, cfg, svc, unit) }
+	h.current = func() api.ComponentStatus { return services.inspectCore(name, bin, cfg, svc, unit) }
 	current := h.current()
 	if req.Mode == "status" {
 		return current, ""
@@ -196,23 +259,35 @@ func handleComponent(req *api.ComponentRequest, wsURL, xcfg, xsvc, scfg, ssvc st
 	if !componentWritesAllowed(wsURL) || req.Before != current || current.Reason != "" {
 		return current, "stale"
 	}
-	var candidate []byte
+	var candidate, old componentWriter
+	if current.Version != "" {
+		old = copyCore(bin)
+	}
 	if req.Mode == "rollback" {
-		candidate = coreFile(bin + ".mmpanel-prev")
+		candidate = copyCore(bin + ".mmpanel-prev")
 	} else {
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-		defer cancel()
-		candidate, err = (update.Source{}).ComponentBinary(ctx, req.Image)
-		if err != nil {
-			return current, "package"
+		candidate = func(dst io.Writer) error {
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel()
+			return (update.Source{}).WriteComponent(ctx, req.Image, filepath.Dir(bin), dst)
 		}
 	}
-	if !matchesCoreArchitecture(candidate, runtime.GOARCH) {
-		return current, "package"
+	h.version = func(path string) string {
+		f, size := openCoreFile(path)
+		if f == nil {
+			return ""
+		}
+		defer f.Close()
+		if !coreELF(io.NewSectionReader(f, 0, size), runtime.GOARCH) {
+			return ""
+		}
+		return coreProgramVersion(path, name)
 	}
-	h.version = func(path string) string { return coreProgramVersion(path, name) }
 	h.validate = func(path string) bool { return coreConfigCheck(name, path, cfg) }
 	h.service = func(op string) bool {
+		if services.openRC {
+			return op == "restart" && services.change(name, op)
+		}
 		args := []string{"daemon-reload"}
 		if op == "restart" {
 			args = []string{"restart", "--", name}
@@ -222,7 +297,7 @@ func handleComponent(req *api.ComponentRequest, wsURL, xcfg, xsvc, scfg, ssvc st
 	}
 	h.verified = func() bool {
 		time.Sleep(time.Second)
-		return activeCore(name, bin, cfg)
+		return services.coreRunning(name, bin, cfg)
 	}
-	return h.install(*req, candidate, coreFile(bin))
+	return h.install(*req, candidate, old)
 }

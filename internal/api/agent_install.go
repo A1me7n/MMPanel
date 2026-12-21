@@ -18,36 +18,57 @@ var monitorScript string
 // The shell must not parse any Bash-specific syntax on a minimal Alpine host.
 func serveAgentInstaller(w http.ResponseWriter, monitor bool) {
 	systemd, args := agentSh, `"$@"`
+	check := ""
 	if monitor {
-		systemd, args = monitorScript, `--monitor-only --master "${1-}" --token "${2-}"`
+		// Check before translating the two positional arguments for Alpine.
+		// Never silently discard extra flags or pass them on as Agent options.
+		check = `[ "$#" -eq 2 ] || { echo '仅监控安装只接受主控地址和服务器令牌' >&2; exit 1; }
+`
+		systemd, args = monitorScript, `--monitor-only --master "$1" --token "$2"`
 	}
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	fmt.Fprintf(w, `#!/bin/sh
 set -eu
-if [ -f /etc/alpine-release ]; then
+%sif [ -f /etc/alpine-release ]; then
   exec /bin/sh -s -- %s <<'MMPANEL_ALPINE'
 %s
 MMPANEL_ALPINE
 fi
+for arg do
+  if [ "$arg" = --allow-components ]; then echo '--allow-components 仅适用于 Alpine（OpenRC）' >&2; exit 1; fi
+done
 command -v bash >/dev/null || { echo 'systemd 安装需要 Bash' >&2; exit 1; }
 exec bash -s -- "$@" <<'MMPANEL_SYSTEMD'
 %s
 MMPANEL_SYSTEMD
-`, args, alpineAgentScript, systemd)
+`, check, args, alpineAgentScript, systemd)
 }
 
-func agentInstallCommand(base, token string, monitor bool) string {
+type agentInstallMode int
+
+const (
+	installManaged agentInstallMode = iota
+	installMonitor
+	installAlpineComponents
+)
+
+func agentInstallCommand(base, token string, mode agentInstallMode) string {
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
 	file, args := "/agent.sh", "--master "+quote(base)+" --token "+quote(token)
-	if monitor {
+	guard := ""
+	switch mode {
+	case installMonitor:
 		file, args = "/monitor.sh", quote(base)+" "+quote(token)
+	case installAlpineComponents:
+		args += " --allow-components"
+		guard = `  if [ ! -f /etc/alpine-release ]; then echo '此命令仅适用于 Alpine（OpenRC），请取消勾选组件授权后重新复制' >&2; exit 1; fi
+`
 	}
 	// Refuse a plaintext remote Alpine bootstrap before even fetching the
 	// installer. The standalone script repeats the check for manual installs.
-	guard := ""
 	if u, err := url.Parse(base); err != nil || (u.Scheme != "https" && u.Hostname() != "127.0.0.1" && u.Hostname() != "::1" && u.Hostname() != "localhost") {
-		guard = `  if [ -f /etc/alpine-release ]; then echo '请通过 HTTPS 面板重新获取安装命令' >&2; exit 1; fi
+		guard += `  if [ -f /etc/alpine-release ]; then echo '请通过 HTTPS 面板重新获取安装命令' >&2; exit 1; fi
 `
 	}
 	// Download completely before invoking sh. No partial execution on failure.

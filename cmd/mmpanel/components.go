@@ -1,20 +1,19 @@
 package main
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"debug/elf"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"mmpanel/internal/api"
 )
 
-func coreDigest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
-
-func matchesCoreArchitecture(data []byte, arch string) bool {
-	f, err := elf.NewFile(bytes.NewReader(data))
+func coreELF(data io.ReaderAt, arch string) bool {
+	f, err := elf.NewFile(data)
 	if err != nil {
 		return false
 	}
@@ -35,23 +34,45 @@ type componentSwitch struct {
 	verified          func() bool
 }
 
-func (h componentSwitch) install(req api.ComponentRequest, candidate, old []byte) (api.ComponentStatus, string) {
+type componentWriter func(io.Writer) error
+
+// Keep unverified data private and non-executable. Only publish via the same
+// reversible rename batch as the backup, digest and service definition.
+func (b *fileBatch) stageCore(path string, mode os.FileMode, write componentWriter) (string, string, string) {
+	f, err := os.CreateTemp(filepath.Dir(path), ".mmpanel-core-*")
+	if err != nil {
+		return "", "", "write"
+	}
+	*b = append(*b, pendingFile{path: path, staged: f.Name()})
+	hash := sha256.New()
+	if err := write(io.MultiWriter(f, hash)); err != nil {
+		f.Close()
+		return "", "", "package"
+	}
+	err = f.Chmod(mode)
+	if closeErr := f.Close(); err != nil || closeErr != nil {
+		return "", "", "write"
+	}
+	return f.Name(), fmt.Sprintf("%x", hash.Sum(nil)), ""
+}
+
+func (h componentSwitch) install(req api.ComponentRequest, candidate, old componentWriter) (api.ComponentStatus, string) {
 	before := req.Before
-	if !req.Valid() || req.Mode == "status" || len(old) == 0 && before.Version != "" || len(old) > 0 && coreDigest(old) != before.Digest {
+	if !req.Valid() || req.Mode == "status" || candidate == nil || (old == nil) != (before.Version == "") {
 		return before, "stale"
 	}
 	target := req.Image.Version
-	if req.Mode == "rollback" {
-		target = before.Previous
-		if coreDigest(candidate) != before.PreviousDigest {
-			return before, "package"
-		}
-	}
 	var batch fileBatch
 	defer func() { batch.cleanup() }()
-	path, err := batch.stage(h.bin, candidate, 0755, false, false)
-	if err != nil {
-		return before, "write"
+	path, digest, failure := batch.stageCore(h.bin, 0755, candidate)
+	if failure != "" {
+		return before, failure
+	}
+	if req.Mode == "rollback" {
+		target = before.Previous
+		if digest != before.PreviousDigest {
+			return before, "package"
+		}
 	}
 	if h.version(path) != target {
 		return before, "package"
@@ -59,21 +80,25 @@ func (h componentSwitch) install(req api.ComponentRequest, candidate, old []byte
 	if !h.validate(path) {
 		return before, "config"
 	}
-	if len(old) > 0 {
-		if _, err = batch.stage(h.bin+".mmpanel-prev", old, 0700, false, false); err != nil {
+	if old != nil {
+		_, backupDigest, failure := batch.stageCore(h.bin+".mmpanel-prev", 0700, old)
+		if failure != "" {
 			return before, "write"
 		}
-		if _, err = batch.stage(h.bin+".mmpanel-prev.sha256", []byte(before.Digest), 0600, false, false); err != nil {
+		if backupDigest != before.Digest {
+			return before, "stale"
+		}
+		if _, err := batch.stage(h.bin+".mmpanel-prev.sha256", []byte(before.Digest), 0600, false, false); err != nil {
 			return before, "write"
 		}
 	}
 	addUnit := before.Service == "missing"
 	if addUnit {
-		if _, err = os.Lstat(h.unit); !os.IsNotExist(err) {
+		if _, err := os.Lstat(h.unit); !os.IsNotExist(err) {
 			return before, "stale"
 		}
-		text := strings.Join([]string{"[Unit]", "Description=MMPanel " + req.Name, "After=network-online.target", "", "[Service]", "ExecStart=" + h.bin + " run -c " + h.config, "Restart=on-failure", "RestartSec=3", "LimitNOFILE=65535", "", "[Install]", "WantedBy=multi-user.target", ""}, "\n")
-		if _, err = batch.stage(h.unit, []byte(text), 0644, false, false); err != nil {
+		text, mode := h.definition(req.Name, before.OpenRC)
+		if _, err := batch.stage(h.unit, []byte(text), mode, false, false); err != nil {
 			return before, "write"
 		}
 	}
@@ -83,7 +108,7 @@ func (h componentSwitch) install(req api.ComponentRequest, candidate, old []byte
 	active := before.Service == "active"
 	restore := func(restart bool) (api.ComponentStatus, string) {
 		ok := batch.rollback()
-		if addUnit && !h.service("daemon-reload") {
+		if addUnit && !before.OpenRC && !h.service("daemon-reload") {
 			ok = false
 		}
 		if restart && (!h.service("restart") || !h.verified()) {
@@ -94,19 +119,41 @@ func (h componentSwitch) install(req api.ComponentRequest, candidate, old []byte
 		}
 		return before, "recovery"
 	}
-	if err = batch.commit(); err != nil {
+	if err := batch.commit(); err != nil {
 		return restore(false)
 	}
-	if addUnit && !h.service("daemon-reload") {
+	if addUnit && !before.OpenRC && !h.service("daemon-reload") {
 		return restore(false)
 	}
 	if active && (!h.service("restart") || !h.verified()) {
 		return restore(true)
 	}
 	after := h.current()
-	if after.Version != target || after.Digest != coreDigest(candidate) || after.PreviousDigest != before.Digest ||
+	if after.OpenRC != before.OpenRC || after.Musl != before.Musl || after.Version != target || after.Digest != digest || after.PreviousDigest != before.Digest ||
 		after.Reason != "" || after.Config == "invalid" || active && after.Service != "active" || addUnit && after.Service != "inactive" {
 		return restore(active)
 	}
 	return after, ""
+}
+
+// Both paths are validated against the fixed local layout before installation.
+// First install never starts a service or writes the node configuration.
+func (h componentSwitch) definition(name string, openRC bool) (string, os.FileMode) {
+	if openRC {
+		return fmt.Sprintf(`#!/sbin/openrc-run
+# Managed by MMPanel
+supervisor=supervise-daemon
+command="%s"
+command_args="run -c %s"
+pidfile="/run/mmpanel-%s.pid"
+respawn_delay=3
+respawn_max=5
+respawn_period=60
+depend() {
+  use net
+  after firewall
+}
+`, h.bin, h.config, name), 0755
+	}
+	return strings.Join([]string{"[Unit]", "Description=MMPanel " + name, "After=network-online.target", "", "[Service]", "ExecStart=" + h.bin + " run -c " + h.config, "Restart=on-failure", "RestartSec=3", "LimitNOFILE=65535", "", "[Install]", "WantedBy=multi-user.target", ""}, "\n"), 0644
 }

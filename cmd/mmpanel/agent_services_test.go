@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -224,8 +225,7 @@ func TestOpenRCOperations(t *testing.T) {
 }
 
 // Exercise the real hello and command dispatch against a local test endpoint.
-// In particular, a controller cannot bypass missing capabilities by sending
-// a component request directly.
+// The component protocol requires a Linux Agent and a valid request.
 func TestOpenRCAgentHandshake(t *testing.T) {
 	up := websocket.Upgrader{}
 	checked := make(chan bool, 1)
@@ -239,7 +239,7 @@ func TestOpenRCAgentHandshake(t *testing.T) {
 		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
 		var hello map[string]any
 		if err := c.ReadJSON(&hello); err != nil || hello["type"] != "hello" ||
-			hello["components"] != false || hello["component_write"] != false ||
+			hello["components"] != (runtime.GOOS == "linux") || hello["component_write"] != false ||
 			hello["deployment_checks"] != true || hello["monitor_only"] != false {
 			t.Errorf("unexpected OpenRC handshake %v %v", hello, err)
 			return
@@ -259,7 +259,7 @@ func TestOpenRCAgentHandshake(t *testing.T) {
 			case "status":
 				status = msg["xray_running"] == true
 			case "result":
-				denied = msg["id"] == "test" && msg["ok"] == false && msg["msg"] == "unsupported"
+				denied = msg["id"] == "test" && msg["ok"] == false && msg["msg"] == "stale"
 			}
 		}
 		checked <- true
