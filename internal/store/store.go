@@ -309,22 +309,50 @@ func (s *Store) EnsureAdmin(user string) (string, error) {
 }
 
 func (s *Store) CheckLogin(user, pw string) (int64, bool) {
+	login, ok := s.VerifyLogin(user, pw)
+	return login.id, ok
+}
+
+// VerifiedLogin binds the final session insert to the credentials that
+// passed the password check, including across the intervening MFA check.
+type VerifiedLogin struct {
+	id   int64
+	hash string
+}
+
+func (s *Store) VerifyLogin(user, pw string) (VerifiedLogin, bool) {
 	var id int64
 	var hash string
 	if err := s.db.QueryRow("SELECT id,password_hash FROM admins WHERE username=?", user).Scan(&id, &hash); err != nil {
-		return 0, false
+		return VerifiedLogin{}, false
 	}
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)) != nil {
-		return 0, false
+		return VerifiedLogin{}, false
 	}
-	return id, true
+	return VerifiedLogin{id, hash}, true
+}
+
+var ErrLoginChanged = errors.New("登录凭据已变更，请使用新密码重新登录")
+
+func (s *Store) CreateVerifiedSession(login VerifiedLogin) (string, error) {
+	t := randHex(24)
+	res, err := s.db.Exec(`INSERT INTO sessions(token,admin_id,expires_at)
+		SELECT ?,id,? FROM admins WHERE id=? AND password_hash=?`, t, time.Now().Add(7*24*time.Hour).Unix(), login.id, login.hash)
+	if err != nil {
+		return "", err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return "", ErrLoginChanged
+	}
+	return t, nil
 }
 
 func (s *Store) CreateSession(adminID int64) (string, error) {
-	t := randHex(24)
-	_, err := s.db.Exec("INSERT INTO sessions(token,admin_id,expires_at) VALUES(?,?,?)",
-		t, adminID, time.Now().Add(7*24*time.Hour).Unix())
-	return t, err
+	var hash string
+	if err := s.db.QueryRow("SELECT password_hash FROM admins WHERE id=?", adminID).Scan(&hash); err != nil {
+		return "", err
+	}
+	return s.CreateVerifiedSession(VerifiedLogin{adminID, hash})
 }
 
 func (s *Store) CheckSession(t string) (int64, bool) {
@@ -349,10 +377,19 @@ func (s *Store) UpdatePassword(adminID int64, oldPw, newPw string) error {
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(oldPw)) != nil {
 		return errors.New("原密码不正确")
 	}
+	return s.changePassword(VerifiedLogin{adminID, hash}, []byte(newPw), "")
+}
+
+// A local reset additionally requires the confirmed username, a recovery
+// state check and a durable audit record in the same transaction.
+func (s *Store) changePassword(login VerifiedLogin, newPw []byte, resetUser string) error {
 	if len(newPw) < 6 {
 		return errors.New("新密码至少 6 位")
 	}
-	h, err := bcrypt.GenerateFromPassword([]byte(newPw), bcrypt.DefaultCost)
+	if len(newPw) > 72 {
+		return errors.New("新密码最多 72 字节")
+	}
+	h, err := bcrypt.GenerateFromPassword(newPw, bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
@@ -361,15 +398,25 @@ func (s *Store) UpdatePassword(adminID int64, oldPw, newPw string) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec("UPDATE admins SET password_hash=? WHERE id=? AND password_hash=?", string(h), adminID, hash)
+	if resetUser != "" {
+		if err := checkResetAllowed(tx); err != nil {
+			return err
+		}
+	}
+	res, err := tx.Exec("UPDATE admins SET password_hash=? WHERE id=? AND password_hash=? AND (?='' OR username=?)", string(h), login.id, login.hash, resetUser, resetUser)
 	if err != nil {
 		return err
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return errors.New("管理员密码已更新，请重新登录")
 	}
-	if _, err = tx.Exec("DELETE FROM sessions WHERE admin_id=?", adminID); err != nil {
+	if _, err = tx.Exec("DELETE FROM sessions WHERE admin_id=?", login.id); err != nil {
 		return err
+	}
+	if resetUser != "" {
+		if _, err := tx.Exec("INSERT INTO security_events(at,ip,kind,username,detail) VALUES(?,?,?,?,?)", time.Now().Unix(), "local", "password_reset_local", resetUser, "已注销该管理员的全部会话"); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

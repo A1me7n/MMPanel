@@ -1,4 +1,6 @@
-# MMPanel · 0.21.0
+# MMPanel · 0.21.1
+
+**[0.21.1 正式版](https://github.com/A1me7n/MMPanel/releases/tag/v0.21.1)**　忘记管理员密码时，使用新版标准安装的主控可执行 `sudo -u mmpanel /usr/local/bin/mmpanel --reset-password`，按提示输入两次新密码。无需原密码或重启。旧版主控可以单独下载新程序重置。在线升级、Docker 和旧版的用法见[本机重置管理员密码](docs/install.md#本机重置管理员密码)。
 
 **[0.21.0 正式版](https://github.com/A1me7n/MMPanel/releases/tag/v0.21.0)**　新增 [VPS 地图、流量统计和续费提醒](docs/monitor-fleet.md)、[服务监控和公开状态页](docs/service-monitor.md)、[多地探测与 Agent 在线升级](docs/agent-updates.md)。[Agent 终端](docs/terminal.md)经 VPS 本机一次授权后，可直接从浏览器连接，无需填写 VPS 凭据或开放公网 SSH。仅监控模式仍只上报指标。
 

@@ -29,6 +29,13 @@ import (
 const agentVersion = api.Version
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "--reset-password" || os.Args[1] == "reset-password") {
+		if err := runPasswordReset(os.Args[2:], os.Stderr, readHiddenPassword); err != nil {
+			fmt.Fprintln(os.Stderr, "重置失败，密码未修改。", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "terminal-setup" {
 		if err := runTerminalSetup(os.Args[2:]); err != nil {
 			log.Fatal(err)
@@ -48,12 +55,20 @@ func main() {
 
 func runMaster(args []string) {
 	fs := flag.NewFlagSet("mmpanel", flag.ExitOnError)
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "启动主控：mmpanel [选项]")
+		fs.PrintDefaults()
+		fmt.Fprintln(fs.Output(), "本机重置管理员密码：mmpanel --reset-password [--data 数据目录] [--admin 用户名]")
+	}
 	port := fs.Int("port", 12889, "监听端口")
 	bind := fs.String("bind", "", "监听地址，留空监听所有接口")
 	edge := fs.String("cloudflare-origin", os.Getenv("MMPANEL_CLOUDFLARE_ORIGIN"), "独立 Cloudflare HTTPS 回源地址，如 0.0.0.0:2053，要求 -bind 绑定回环地址")
 	dataDir := fs.String("data", "./data", "数据目录")
 	adminUser := fs.String("admin", "admin", "管理员用户名")
 	_ = fs.Parse(args)
+	if fs.NArg() != 0 {
+		log.Fatal("主控启动参数有误，请使用 mmpanel --help 查看用法")
+	}
 
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		log.Fatalf("创建数据目录失败: %v", err)

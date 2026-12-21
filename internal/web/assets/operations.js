@@ -243,6 +243,7 @@ async function logs(root, ctx) {
     api('/api/logs?lines=300'), api('/api/security/events?limit=50'), api('/api/security/bans'),
   ])
   const names = new Map([['login_ok', '登录成功'], ['login_fail', '登录失败'],
+    ['password_reset_local','主控本机重置管理员密码'],
     ['firewall_requested','已请求防火墙变更'],['firewall_verified','防火墙变更已核验'],['firewall_unconfirmed','防火墙变更未确认'],
     ['vps_service_requested','已请求服务操作'],['vps_service_verified','服务状态已核验'],['vps_service_unconfirmed','服务操作未确认'],
     ['terminal_requested','已申请 SSH 终端'],['terminal_opened','SSH 终端已连接'],['terminal_failed','SSH 终端连接失败'],['terminal_closed','SSH 终端已断开'],

@@ -313,7 +313,7 @@ func (a *API) hLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, fmt.Sprintf("该 IP 已被封禁（到 %s）", time.Unix(exp, 0).Format("15:04:05")))
 		return
 	}
-	id, ok := a.st.CheckLogin(req.Username, req.Password)
+	login, ok := a.st.VerifyLogin(req.Username, req.Password)
 	if !ok {
 		a.recordLoginFailure(ip, req.Username, "password")
 		writeErr(w, 401, "用户名或密码错误")
@@ -335,7 +335,11 @@ func (a *API) hLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	tok, err := a.st.CreateSession(id)
+	tok, err := a.st.CreateVerifiedSession(login)
+	if errors.Is(err, store.ErrLoginChanged) {
+		writeErr(w, 401, err.Error())
+		return
+	}
 	if err != nil {
 		writeErr(w, 500, "创建会话失败")
 		return

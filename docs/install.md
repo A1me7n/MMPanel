@@ -69,6 +69,34 @@ sudo env MMPANEL_REF="$ref" bash ./install.sh
 3. 在「域名管理」完成[一键接入 Tunnel](tunnel.md)。主控会在确认新域名可用后将监听改为 `127.0.0.1:12889`，后续使用面板域名登录。在完成切换前，临时 IP 入口会继续监听。
 4. 端口不通或指纹不符时不要提交凭据。可在自己的电脑上执行 `ssh -N -L 127.0.0.1:18089:127.0.0.1:12889 用户@服务器`，保持连接后打开 [SSH 本地入口](http://127.0.0.1:18089/#/domains)。
 
+## 本机重置管理员密码
+
+从 0.21.1 起，忘记面板登录密码时，可在**主控机**的可信交互终端里重置。标准脚本安装且入口程序已升级时执行以下命令。使用 `sudo` 时系统可能先要求输入操作系统密码。
+
+```bash
+sudo -u mmpanel /usr/local/bin/mmpanel --reset-password
+```
+
+核对显示的数据库路径与管理员用户名，输入两次新密码。输入隐藏，至少 6 个字符，最多 72 字节。建议使用密码管理器生成独立的长密码。第一次直接按回车可以取消。命令不接受密码参数、环境变量或管道输入。
+
+重置无需旧密码或重启。成功后该管理员的所有面板会话失效，在「日志与安全」可看到本机重置记录。已启用的两步验证、IP 封禁、节点配置和订阅保持原样。若提示已安排数据库恢复，先核实并完成或取消该计划。
+
+### 已通过面板在线升级
+
+在线升级可能保留原来的 `/usr/local/bin/mmpanel`。若运行中的主控已是 0.21.1 或更高版本，可用 systemd 当前进程对应的程序执行。以下命令适用于标准 Linux 安装。
+
+```bash
+pid=$(systemctl show -p MainPID --value mmpanel.service) &&
+  [ "$pid" -gt 0 ] &&
+  sudo -u mmpanel "/proc/$pid/exe" --reset-password --data /opt/mmpanel/data
+```
+
+### 旧版本、Docker 和自定义部署
+
+- **仍在使用 0.21.0** 时，可以单独使用 [0.21.1 发布页的 Linux 程序](https://github.com/A1me7n/MMPanel/releases/tag/v0.21.1)重置，无需登录面板或覆盖现有程序。按架构下载并核对 SHA-256。将已验证的程序放到 `mmpanel` 可执行的路径，例如 `/usr/local/bin/mmpanel-recovery`。执行 `sudo -u mmpanel /usr/local/bin/mmpanel-recovery --reset-password --data /opt/mmpanel/data`。旧版主控若有其他人正在登录，建议在维护窗口暂停主控后重置，再恢复服务，避免正在进行的旧登录签发会话。
+- **Docker Compose** 使用含该命令的镜像时，在项目目录运行 `docker compose exec mmpanel /usr/local/bin/mmpanel --reset-password --data /app/data`。
+- **自定义部署** 用数据库所属账号执行，`--data` 指向包含 `mmpanel.db` 的目录。Linux 默认使用 `/opt/mmpanel/data`，其他平台默认使用 `./data`。数据库只有一名管理员时自动识别。多个账号时追加 `--admin 用户名`。找不到已有数据库或指定账号时退出，不创建新数据库或管理员。
+
 ## 升级与恢复
 
 在现有仓库目录中执行 `git pull --ff-only && sudo bash ./install.sh`，或使用新版本二进制和配套摘要重新安装。检查命令和数据路径是否与当前服务一致。建议先通过面板下载数据库快照并独立保存。
