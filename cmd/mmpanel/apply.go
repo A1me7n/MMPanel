@@ -143,10 +143,19 @@ type coreConfig struct {
 type runCommand func(name string, args ...string) error
 
 func runCoreCommand(name string, args ...string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	timeout := 12 * time.Second
+	if name == rcService && len(args) == 2 && (args[0] == "-e" || args[1] == "status") {
+		timeout = 2 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	// Config diagnostics can contain private credentials. Only return a category.
-	return exec.CommandContext(ctx, name, args...).Run()
+	cmd := exec.CommandContext(ctx, name, args...)
+	if name == rcService {
+		// Do not pass Agent secrets to init scripts or their children.
+		cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"}
+	}
+	return cmd.Run()
 }
 
 // Point only certificate fields in a validation copy at the temporary assets.
@@ -233,7 +242,23 @@ func missingLocalTLS(core string, cfg map[string]any, stat func(string) (os.File
 	return false
 }
 
-func deployCores(configs []coreConfig, files []agentFile, certDir string, run runCommand) error {
+func (s agentServices) deployCores(configs []coreConfig, files []agentFile, certDir string) error {
+	active := make([]bool, len(configs))
+	if s.openRC {
+		// OpenRC services must be provisioned locally. Check every service
+		// before touching files and save its state for a possible rollback.
+		for i, c := range configs {
+			switch s.openRCStatus(c.service) {
+			case "active":
+				active[i] = true
+			case "inactive", "failed":
+			case "missing":
+				return errors.New("未安装 " + c.name)
+			default:
+				return errors.New(c.name + " 重启失败")
+			}
+		}
+	}
 	var batch fileBatch
 	defer func() { batch.cleanup() }()
 	certs, err := writeFiles(&batch, files, certDir)
@@ -242,7 +267,7 @@ func deployCores(configs []coreConfig, files []agentFile, certDir string, run ru
 	}
 	var sbTags []string
 	for _, cfg := range configs {
-		tags, err := cfg.validate(&batch, certs, run)
+		tags, err := cfg.validate(&batch, certs, s.run)
 		if err != nil {
 			return err
 		}
@@ -256,10 +281,11 @@ func deployCores(configs []coreConfig, files []agentFile, certDir string, run ru
 		}
 		return errors.New("配置文件写入失败")
 	}
-	active := make([]bool, len(configs))
 	for i, c := range configs {
-		active[i] = run("systemctl", "is-active", "--quiet", c.service) == nil
-		if run("systemctl", "restart", c.service) == nil && run("systemctl", "is-active", "--quiet", c.service) == nil {
+		if !s.openRC {
+			active[i] = s.isActive(c.service)
+		}
+		if s.change(c.service, "restart") && s.isActive(c.service) {
 			continue
 		}
 		restored := batch.rollback()
@@ -268,8 +294,14 @@ func deployCores(configs []coreConfig, files []agentFile, certDir string, run ru
 			if active[j] {
 				op = "restart"
 			}
-			if run("systemctl", op, configs[j].service) != nil {
+			svc := configs[j].service
+			if !s.change(svc, op) {
 				restored = false
+			} else if s.openRC {
+				state := s.openRCStatus(svc)
+				if (active[j] && state != "active") || (!active[j] && state != "inactive") {
+					restored = false
+				}
 			}
 		}
 		if !restored {

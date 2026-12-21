@@ -29,7 +29,7 @@ func TestDeploymentAgentReadOnly(t *testing.T) {
 	if deploymentListeners(proc, ports)[1] != "unknown" {
 		t.Fatal("missing socket table treated as free")
 	}
-	if out := deploymentPreflight(&api.PreflightRequest{Components: []string{"/tmp/arbitrary"}}); out != nil {
+	if out := (agentServices{}).deploymentPreflight(&api.PreflightRequest{Components: []string{"/tmp/arbitrary"}}, "xray", "sing-box"); out != nil {
 		t.Fatal("arbitrary binary name accepted")
 	}
 	var agent agentRuntime

@@ -22,13 +22,15 @@ type PreflightRequest struct {
 }
 
 type DeploymentComponent struct {
-	Installed bool   `json:"installed"`
-	Version   string `json:"version,omitempty"`
+	Installed          bool   `json:"installed"`
+	Version            string `json:"version,omitempty"`
+	ServiceUnavailable bool   `json:"service_unavailable,omitempty"`
 }
 
 type PreflightReport struct {
 	OS          string                         `json:"os"`
 	Arch        string                         `json:"arch"`
+	OpenRC      bool                           `json:"openrc,omitempty"`
 	Components  map[string]DeploymentComponent `json:"components"`
 	Certificate string                         `json:"certificate,omitempty"`
 	Listeners   []string                       `json:"listeners"` // same order as request
@@ -140,7 +142,9 @@ func (p *deploymentPlan) describePreflight(out *deploymentPreflight, req Preflig
 	}
 	platform := report.OS + "/" + report.Arch
 	if report.OS != "linux" {
-		out.add("平台", "fail", platform+" 不支持本面板的 systemd 部署")
+		out.add("平台", "fail", platform+" 不支持本面板的 Linux 服务部署")
+	} else if report.OpenRC {
+		out.add("平台", "pass", platform+" · OpenRC")
 	} else {
 		out.add("平台", "pass", platform)
 	}
@@ -149,6 +153,10 @@ func (p *deploymentPlan) describePreflight(out *deploymentPreflight, req Preflig
 		switch {
 		case !ok:
 			out.add(name, "fail", "Agent 未返回该组件状态")
+		case report.OpenRC && (name == "snell-server" || name == "snell-server-v5" || name == "shadow-tls"):
+			out.add(name, "fail", "此独立服务需要 systemd，OpenRC 暂不支持自动部署")
+		case report.OpenRC && component.ServiceUnavailable && (name == "xray" || name == "sing-box"):
+			out.add(name, "fail", "请在节点安装对应的 OpenRC 服务脚本，并核对服务名和 rc-service 状态")
 		case component.Installed:
 			if componentVersion.MatchString(component.Version) {
 				out.add(name, "pass", "已安装 · "+component.Version)

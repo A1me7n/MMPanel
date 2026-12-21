@@ -256,3 +256,24 @@ func TestDeploymentPreflightCategories(t *testing.T) {
 		t.Fatal("legacy should be explicit about uncertainty")
 	}
 }
+
+func TestDeploymentPreflightOpenRC(t *testing.T) {
+	plan := &deploymentPlan{}
+	report := &PreflightReport{OS: "linux", Arch: "amd64", OpenRC: true, Components: map[string]DeploymentComponent{
+		"xray": {Installed: true, Version: "25.3.6"}, "sing-box": {ServiceUnavailable: true},
+		"shadow-tls": {Installed: true}, "snell-server": {}, "snell-server-v5": {},
+	}}
+	for _, name := range []string{"xray", "sing-box", "shadow-tls", "snell-server", "snell-server-v5"} {
+		var out deploymentPreflight
+		plan.describePreflight(&out, PreflightRequest{Components: []string{name}}, report)
+		if len(out.Checks) != 2 || !strings.Contains(out.Checks[0].Detail, "OpenRC") || out.Blocked != (name != "xray") {
+			t.Fatalf("unexpected %s preflight %+v", name, out)
+		}
+		if name == "sing-box" && !strings.Contains(out.Checks[1].Detail, "rc-service") {
+			t.Fatal("missing service resolution")
+		}
+		if name != "xray" && name != "sing-box" && !strings.Contains(out.Checks[1].Detail, "systemd") {
+			t.Fatal("missing extension restriction")
+		}
+	}
+}

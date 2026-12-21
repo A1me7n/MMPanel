@@ -52,7 +52,7 @@ func TestVPSServiceBoundaries(t *testing.T) {
 			t.Fatal("accepted out-of-scope command")
 		}
 	}
-	if calls != 0 || newServiceOperations("other", "sing-box") != nil {
+	if calls != 0 || newServiceOperations("other", "sing-box", false) != nil {
 		t.Fatal("unsafe local service")
 	}
 	m.pending = &ufwPlan{}

@@ -46,23 +46,27 @@ async function install(s) {
   const box = modal(s.name+' · 接入 Agent', `<div class="stack">
     <label>接入方式<select><option value="monitor_command">仅监控 · 不管理节点配置</option><option value="command">完整管理 · 监控与配置下发</option></select></label>
     <p class="muted" data-description></p>
-    <pre class="ops-long"></pre>
-    <p class="muted">命令含专属令牌，请勿分享。主控与节点需同为 Linux 且 CPU 架构一致，节点需支持 systemd。远程接入请确认主控地址可达并使用 HTTPS。</p>
+    <p class="muted">主控和节点需同为 Linux，且 CPU 架构一致（amd64 或 arm64）。命令自动识别 systemd 或 Alpine（OpenRC），可直接在 Alpine 的 root 终端执行。</p>
+    <p class="muted">请确认节点能通过 HTTPS 访问主控。命令含专属令牌，请勿分享。切换模式前请先停用原服务，同一令牌只能连接一个 Agent。</p>
     <div class="between"><button class="del" data-rotate>轮换令牌</button><button class="pri" data-copy>复制命令</button></div>
+    <details><summary>查看完整安装命令（含令牌）</summary><pre class="ops-long" tabindex="0"></pre></details>
   </div>`)
   const select = box.querySelector('select')
   const command = box.querySelector('pre')
+  const copy = box.querySelector('[data-copy]')
   function update() {
     command.textContent = info[select.value]
+    copy.textContent = '复制命令'
     box.querySelector('[data-description]').textContent = select.value === 'monitor_command'
-      ? '以独立服务 mmpanel-monitor 采集系统指标，不安装代理内核。已有完整 Agent 时请直接升级原服务，同一令牌只能连接一个 Agent。'
-      : '将安装或替换 mmpanel-agent，并尝试配置 Xray、sing-box、WireGuard 和 IP 转发。请先备份原配置。'
+      ? '以低权限服务 mmpanel-monitor 采集系统指标，不安装代理内核。'
+      : '将以 root 运行 mmpanel-agent，请先备份原配置。systemd 下会尝试安装 Xray、sing-box、WireGuard 工具并开启 IP 转发。Alpine 部署线路前需自行安装 Xray，按需安装 sing-box，脚本不改防火墙和 IP 转发。'
   }
   select.onchange = update
   update()
-  box.querySelector('[data-copy]').onclick = async e => {
-    await copyText(command.textContent)
-    e.target.textContent = '已复制'
+  copy.onclick = async () => {
+    const text = command.textContent
+    await copyText(text)
+    if (command.textContent === text) copy.textContent = '已复制'
   }
   box.querySelector('[data-rotate]').onclick = async () => {
     if (!confirm('旧令牌将立即失效，节点需要更新令牌后重新接入。确认轮换？')) return

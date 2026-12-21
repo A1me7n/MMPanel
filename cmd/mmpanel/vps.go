@@ -49,7 +49,7 @@ type ufwPlan struct {
 	fingerprint            [32]byte
 }
 
-func newVPSManager(wsURL, token, xcfg, xsvc, sbcfg, sbsvc string) *vpsManager {
+func (s agentServices) newVPSManager(wsURL, token, xcfg, xsvc, sbcfg, sbsvc string) *vpsManager {
 	if runtime.GOOS != "linux" {
 		return nil
 	}
@@ -57,22 +57,30 @@ func newVPSManager(wsURL, token, xcfg, xsvc, sbcfg, sbsvc string) *vpsManager {
 		token: token,
 		run:   func(args ...string) string { return vpsOutput("/usr/sbin/ufw", args...) },
 		service: func(singbox bool) vpsService {
+			cfg, svc := xcfg, xsvc
 			if singbox {
-				return vpsServiceStatus(sbcfg, sbsvc)
+				cfg, svc = sbcfg, sbsvc
 			}
-			return vpsServiceStatus(xcfg, xsvc)
+			if s.openRC {
+				return vpsService{config: cfg, state: s.openRCStatus(svc)}
+			}
+			return vpsServiceStatus(cfg, svc)
 		},
 		addresses: vpsIPv4s, owns: ownsListener,
 		listeners: func(ports []api.DiagnosticPort) []api.ListenerCheck {
 			return inspectListeners(ports, os.DirFS("/proc/net"), func() firewallSnapshot { return firewallSnapshot{} })
 		},
 	}
+	if s.openRC {
+		// UFW writes require the listener to match systemd's MainPID.
+		m.run = func(...string) string { return "" }
+	}
 	if !vpsSecure(wsURL) {
 		m.locked = "transport"
 	} else {
 		m.terminal = localTerminal
-		m.operations = newServiceOperations(xsvc, sbsvc)
-		if os.Getenv("MMP_ALLOW_UFW") != "1" || os.Geteuid() != 0 {
+		m.operations = newServiceOperations(xsvc, sbsvc, s.openRC)
+		if s.openRC || os.Getenv("MMP_ALLOW_UFW") != "1" || os.Geteuid() != 0 {
 			m.locked = "disabled"
 		}
 	}
@@ -284,7 +292,7 @@ func (m *vpsManager) inspect(req *api.VPSRequest) api.VPSReport {
 		r.Terminal = m.terminal()
 	}
 	if m.operations != nil {
-		r.ServiceLogs = true
+		r.ServiceLogs = !m.operations.openRC
 		r.ServiceControl = m.operations.control
 	}
 	status := m.run("status", "verbose")

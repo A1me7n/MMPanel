@@ -16,6 +16,7 @@ import (
 )
 
 type agentRuntime struct {
+	services agentServices
 	// Only the command loop accesses this. Survives reconnects, not restarts.
 	lastTask  *api.AgentDeploymentResult
 	ready     func() error
@@ -25,6 +26,9 @@ type agentRuntime struct {
 }
 
 func (a *agentRuntime) start() {
+	if a.services.openRC {
+		return
+	}
 	ready, err := update.StartAgent(agentVersion)
 	if err != nil {
 		log.Fatal("Agent 更新校验失败，等待 systemd 回退")
@@ -43,7 +47,7 @@ func (a *agentRuntime) capabilities(wsURL string, watch bool) *api.AgentCapabili
 		return nil
 	}
 	c := &api.AgentCapabilities{Arch: runtime.GOARCH, Trial: a.ready != nil}
-	c.Upgrade = strings.HasPrefix(wsURL, "wss://") && vpsSecure(wsURL) && update.CanUpdateAgent()
+	c.Upgrade = !a.services.openRC && strings.HasPrefix(wsURL, "wss://") && vpsSecure(wsURL) && update.CanUpdateAgent()
 	if os.Getenv("MMPANEL_AGENT_PROBE") != "0" {
 		c.Panel = api.ProbePanel(wsURL)
 	}

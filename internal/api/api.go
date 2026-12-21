@@ -499,9 +499,8 @@ func (a *API) hInstallCmd(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	token := strings.ReplaceAll(s.Token, "'", "'\\''")
-	cmd := fmt.Sprintf("curl -gfsSL '%s/agent.sh' | sudo bash -s -- --master '%s' --token '%s'", base, base, token)
-	watch := fmt.Sprintf("curl -gfsSL '%s/monitor.sh' | sudo bash -s -- '%s' '%s'", base, base, token)
+	cmd := agentInstallCommand(base, s.Token, false)
+	watch := agentInstallCommand(base, s.Token, true)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, map[string]any{"ok": true, "command": cmd, "monitor_command": watch, "token": s.Token})
 }
@@ -1018,8 +1017,7 @@ func (a *API) hAgentWS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) hAgentSh(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
-	_, _ = w.Write([]byte(agentSh))
+	serveAgentInstaller(w, false)
 }
 
 func (a *API) hBin(w http.ResponseWriter, r *http.Request) {

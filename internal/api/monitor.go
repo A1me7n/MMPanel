@@ -1,7 +1,6 @@
 package api
 
 import (
-	_ "embed"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -15,12 +14,8 @@ import (
 	"mmpanel/internal/store"
 )
 
-//go:embed monitor.sh
-var monitorScript []byte
-
 func (a *API) hMonitorSh(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
-	_, _ = w.Write(monitorScript)
+	serveAgentInstaller(w, true)
 }
 
 func (a *API) disconnect(id int64) {

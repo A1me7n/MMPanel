@@ -125,7 +125,7 @@ func deploymentListeners(proc fs.FS, ports []api.DiagnosticPort) []string {
 	return states
 }
 
-func deploymentPreflight(req *api.PreflightRequest) *api.PreflightReport {
+func (s agentServices) deploymentPreflight(req *api.PreflightRequest, xsvc, sbsvc string) *api.PreflightReport {
 	if req == nil || len(req.Components) > 8 || len(req.Ports) > api.MaxPreflightPorts || len(req.LocalTLS) > api.MaxPreflightPorts {
 		return nil
 	}
@@ -134,14 +134,30 @@ func deploymentPreflight(req *api.PreflightRequest) *api.PreflightReport {
 			return nil
 		}
 	}
-	report := &api.PreflightReport{OS: runtime.GOOS, Arch: runtime.GOARCH, Components: map[string]api.DeploymentComponent{}}
+	report := &api.PreflightReport{OS: runtime.GOOS, Arch: runtime.GOARCH, OpenRC: s.openRC, Components: map[string]api.DeploymentComponent{}}
 	for _, name := range req.Components {
 		if _, dup := report.Components[name]; dup {
 			return nil
 		}
+		if s.openRC && (name == "snell-server" || name == "snell-server-v5" || name == "shadow-tls") {
+			report.Components[name] = api.DeploymentComponent{}
+			continue
+		}
 		c, ok := deploymentComponent(name)
 		if !ok {
 			return nil
+		}
+		// Alpine packages may install a binary and init script separately.
+		// Keep older panels from reporting a binary alone as deployable.
+		if s.openRC && c.Installed && (name == "xray" || name == "sing-box") {
+			service := xsvc
+			if name == "sing-box" {
+				service = sbsvc
+			}
+			state := s.openRCStatus(service)
+			if state != "active" && state != "inactive" && state != "failed" {
+				c = api.DeploymentComponent{ServiceUnavailable: true}
+			}
 		}
 		report.Components[name] = c
 	}

@@ -126,7 +126,7 @@ func TestDeployCores(t *testing.T) {
 				}
 				return nil
 			}
-			err := deployCores(configs, files, dir, run)
+			err := (agentServices{run: run}).deployCores(configs, files, dir)
 			if !slices.Equal(restarts, tc.restarts) {
 				t.Errorf("restarts=%v want %v", restarts, tc.restarts)
 			}
@@ -180,7 +180,7 @@ func TestAgentFilesRollback(t *testing.T) {
 	}
 	files := []agentFile{{cert, "new", "644"}}
 	configs := []coreConfig{{"xray", cfg, "test", []byte("{}")}}
-	if err := deployCores(configs, files, dir, failStatus); err == nil || err.Error() != "配置文件写入失败" {
+	if err := (agentServices{run: failStatus}).deployCores(configs, files, dir); err == nil || err.Error() != "配置文件写入失败" {
 		t.Fatalf("unexpected commit result %v", err)
 	}
 	if _, err := os.Stat(cert); !errors.Is(err, os.ErrNotExist) {

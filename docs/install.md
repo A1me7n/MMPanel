@@ -1,6 +1,6 @@
 # 安装、更新和卸载主控
 
-适用于带 systemd 的 Linux AMD64 或 ARM64。主控安装脚本只管理 `mmpanel.service`。添加节点、安装 Agent、修改防火墙和 DNS 均需单独操作。
+适用于带 systemd 的 Linux AMD64 或 ARM64。主控安装脚本只管理 `mmpanel.service`。添加节点、安装 Agent、修改防火墙和 DNS 均需单独操作。使用 Alpine Linux 的 VPS 请参见 [OpenRC Agent 接入说明](alpine.md)。
 
 ## 选择安装方式
 
@@ -26,7 +26,7 @@ ref=$(git rev-parse HEAD) && sudo env MMPANEL_REF="$ref" bash ./install.sh
 
 ### 单文件离线包
 
-在 [v0.23.0 发布页](https://github.com/A1me7n/MMPanel/releases/tag/v0.23.0) 下载与 `uname -m` 对应的安装包和 `SHA256SUMS`，放在同一目录。`x86_64` 选 `MMPanel-install-linux-amd64.sh`，`aarch64` 选 `MMPanel-install-linux-arm64.sh`。首次安装前先用安全组限制管理入口，已有主控请先备份数据。
+在 [v0.23.1 发布页](https://github.com/A1me7n/MMPanel/releases/tag/v0.23.1) 下载与 `uname -m` 对应的安装包和 `SHA256SUMS`，放在同一目录。`x86_64` 选 `MMPanel-install-linux-amd64.sh`，`aarch64` 选 `MMPanel-install-linux-arm64.sh`。首次安装前先用安全组限制管理入口，已有主控请先备份数据。
 
 ```bash
 case "$(uname -m)" in

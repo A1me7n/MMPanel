@@ -1,6 +1,6 @@
-# MMPanel · v0.23.0
+# MMPanel · v0.23.1
 
-**[正式版与更新说明](https://github.com/A1me7n/MMPanel/releases/tag/v0.23.0)**　Linux 单文件安装包适用于 systemd 主机。按架构下载 [AMD64 / x86_64](https://github.com/A1me7n/MMPanel/releases/download/v0.23.0/MMPanel-install-linux-amd64.sh) 或 [ARM64 / aarch64](https://github.com/A1me7n/MMPanel/releases/download/v0.23.0/MMPanel-install-linux-arm64.sh)，[核对 SHA-256 后安装](docs/install.md#单文件离线包)。
+**[正式版与更新说明](https://github.com/A1me7n/MMPanel/releases/tag/v0.23.1)**　Linux 单文件安装包适用于 systemd 主机。按架构下载 [AMD64 / x86_64](https://github.com/A1me7n/MMPanel/releases/download/v0.23.1/MMPanel-install-linux-amd64.sh) 或 [ARM64 / aarch64](https://github.com/A1me7n/MMPanel/releases/download/v0.23.1/MMPanel-install-linux-arm64.sh)，[核对 SHA-256 后安装](docs/install.md#单文件离线包)。
 
 **[工作台与常用操作](docs/workspace.md)**　登录后查看 VPS、业务流量、待处理事项和最近部署。按 Ctrl+K 搜索菜单。[任务中心](docs/tasks.md)集中显示十类任务、下次执行时间和通知投递结果。完整清单见[本轮开发任务](docs/work-plan.md)。
 
@@ -93,23 +93,27 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 
 ## 接入 VPS
 
+两种 Agent 都支持 systemd 和 [Alpine Linux（OpenRC）](docs/alpine.md)。Alpine 的支持范围限于 Agent，主控一键安装仍需 systemd。
+
 在「VPS 总览」或「服务器管理」点击「添加服务器」，填写名称、分组、到期日和备注。仅监控时可以留空地址，提供订阅时请填写客户端可达的节点 IP 或域名。
 
 | 接入方式 | 仅监控（默认） | 完整管理 |
 | --- | --- | --- |
 | 适用场景 | 查看现有 VPS 的运行状况 | 由主控管理节点服务 |
 | 安装脚本 | `/monitor.sh` | `/agent.sh` |
-| systemd 服务 | `mmpanel-monitor` | `mmpanel-agent` |
-| 运行方式 | `agent -monitor-only`，使用独立动态用户 | `agent`，需要写配置和管理服务的权限 |
+| 服务名 | `mmpanel-monitor` | `mmpanel-agent` |
+| 运行方式 | `agent -monitor-only`，使用低权限用户 | `agent`，以 root 运行 |
 | 节点操作 | 只上报系统指标，拒绝执行管理命令 | 监控、配置下发、HTTP-01 证书申请和业务流量采集 |
 
-1. 点击「添加并获取安装命令」，或在已有服务器旁点击「安装」。选择一种模式，检查主控地址和脚本后，在对应节点上执行生成的命令。
-2. 自动安装要求节点为 Linux，具备 Bash、curl、sudo 和 systemd。脚本从 `/bin/mmpanel` 获取主控正在使用的程序，主控与节点需要相同的操作系统和 CPU 架构。跨架构部署时请从相同版本源码为节点单独构建。
-3. 回到面板确认服务器在线、接入模式正确，本版 Agent 版本为 `0.21.0`。Agent 首次采样建立计数基线，通常约 5 秒后显示首批指标。
+1. 点击「添加并获取安装命令」，或在已有服务器旁点击「安装」。选择一种模式，检查主控 HTTPS 地址。脚本从主控的 `/bin/mmpanel` 下载当前程序，自动安装要求两端同为 Linux 且 CPU 架构一致（amd64 或 arm64）。跨架构部署时请从相同版本源码为节点单独构建。
+2. 在对应 VPS 上执行新复制的命令。systemd 节点需有 Bash 和 curl。Alpine 节点可直接粘贴到 root 的 `sh`，命令会自动补装 curl 和 ca-certificates。非 root 用户可通过 sudo 或 doas 提权。
+3. 回到面板确认服务器在线，核对接入模式和 Agent 版本。Agent 首次采样建立计数基线，通常约 5 秒后显示首批指标。
 
 **安装命令包含专属令牌。** 每台 VPS 单独登记，同一令牌只运行一个 Agent。轮换令牌会断开原连接，需更新节点凭据并重启服务。切换模式时先停用原 Agent 服务，避免两个进程反复抢占连接。
 
-完整管理脚本会安装或替换 `/usr/local/bin/mmpanel-agent` 与 `mmpanel-agent.service`，尝试安装 Xray、sing-box 和 WireGuard 工具，并尝试开启 IPv4 转发。请先备份已有配置。仅监控脚本使用独立的 `/usr/local/bin/mmpanel-monitor`，不会安装这些组件。两种脚本分别通过 `/etc/mmpanel-agent.env` 和 `/etc/mmpanel-monitor.env` 向服务传入 `MMP_AGENT_TOKEN`。
+完整管理脚本会安装或替换 `/usr/local/bin/mmpanel-agent` 及对应服务，请先备份已有配置。在 systemd 节点上，脚本会尝试安装 Xray、sing-box 和 WireGuard 工具，并尝试开启 IPv4 转发。**Alpine 节点需自行准备线路组件、防火墙和转发规则**，详见 [Alpine 部署前检查](docs/alpine.md#部署线路前的准备)。
+
+仅监控脚本使用独立的 `/usr/local/bin/mmpanel-monitor`，不会安装线路组件。完整管理和仅监控分别通过 `/etc/mmpanel-agent.env` 和 `/etc/mmpanel-monitor.env` 向服务传入 `MMP_AGENT_TOKEN`。
 
 ## 查看监控
 
@@ -169,7 +173,7 @@ go build -trimpath -o bin/mmpanel ./cmd/mmpanel
 
 1. **备份**时在「系统设置」下载加密的 `.mmpbak` 文件，分开保管备份密码，另存当前二进制文件、服务单元、启动参数、节点配置和反向代理配置。数据库含证书私钥、令牌和 DNS 凭据，请限制原库和自动快照的访问。
 2. **升级主控**时用新版本重新构建，停止旧进程，替换程序，沿用原来的 `-data` 路径和监听参数启动。检查登录和服务器列表。旧 Agent 可继续连接，但不会上报新增的系统指标。
-3. **逐台升级 Agent** 时先选一台旧节点，保留原服务器记录和令牌。完整管理 Agent 优先使用[节点运维](docs/agent-updates.md)中的「升级 Agent」。仅监控模式和自定义服务按原方式维护。确认新版本已连接并能显示指标后再升级其余节点。
+3. **逐台升级 Agent** 时先选一台旧节点，保留原服务器记录和令牌。标准 systemd 完整管理 Agent 优先使用[节点运维](docs/agent-updates.md)中的「升级 Agent」。[Alpine 节点](docs/alpine.md)在主控升级后重新复制同一模式的安装命令执行。其他仅监控模式和自定义服务按原方式维护。确认新版本已连接并能显示指标后再升级其余节点。
 4. **回滚**时停止对应服务，换回备份的二进制和服务配置。若需回退数据库，将升级前快照另存为干净数据目录下的 `mmpanel.db`，用旧版本指向该目录启动。核对数据和节点后再恢复访问，保留升级后的目录以便排查。
 
 如需保留自定义服务单元，可只替换程序。以下示例使用 0.18.1 完整 Agent 的默认路径。先将与节点架构匹配、已核对来源和版本的新程序放在节点当前目录的 `./mmpanel`。旧版可能仍与主控共用同一个文件，请先用 `systemctl cat mmpanel-agent` 检查 `ExecStart`，避免误替换主控。

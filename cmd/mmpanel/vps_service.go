@@ -12,15 +12,16 @@ import (
 
 type serviceOperations struct {
 	control bool
+	openRC  bool
 	run     func(time.Duration, string, ...string) (string, bool)
 }
 
-func newServiceOperations(xray, singbox string) *serviceOperations {
+func newServiceOperations(xray, singbox string, openRC bool) *serviceOperations {
 	// Custom local unit names are fine for inspection, never for web actions.
 	if strings.TrimSuffix(xray, ".service") != "xray" || strings.TrimSuffix(singbox, ".service") != "sing-box" {
 		return nil
 	}
-	return &serviceOperations{control: os.Geteuid() == 0, run: runVPS}
+	return &serviceOperations{control: os.Geteuid() == 0, openRC: openRC, run: runVPS}
 }
 
 func (m *vpsManager) handleService(req *api.VPSRequest) api.VPSReport {
@@ -31,6 +32,9 @@ func (m *vpsManager) handleService(req *api.VPSRequest) api.VPSReport {
 	}
 	unit := req.Service + ".service"
 	if req.Action == "logs" {
+		if ops.openRC {
+			return denied
+		}
 		raw, ok := ops.run(4*time.Second, "/usr/bin/journalctl", "--no-pager", "--quiet", "--output=json", "--output-fields=PRIORITY,MESSAGE", "--lines=40", "--unit="+unit)
 		if !ok {
 			return api.VPSReport{Error: "journal"}
@@ -45,7 +49,11 @@ func (m *vpsManager) handleService(req *api.VPSRequest) api.VPSReport {
 		return denied
 	}
 	m.pending = nil
-	if _, ok := ops.run(9*time.Second, "/usr/bin/systemctl", "--no-ask-password", req.Action, "--", unit); !ok {
+	path, args := "/usr/bin/systemctl", []string{"--no-ask-password", req.Action, "--", unit}
+	if ops.openRC {
+		path, args = rcService, []string{req.Service, req.Action}
+	}
+	if _, ok := ops.run(9*time.Second, path, args...); !ok {
 		return api.VPSReport{Error: "service"}
 	}
 	isSB := req.Service == "sing-box"

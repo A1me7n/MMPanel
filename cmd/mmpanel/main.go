@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -338,20 +339,22 @@ func wgTraffic() map[string][2]int64 {
 }
 
 func runAgent(args []string) {
+	root := os.DirFS("/")
+	openRC := runtime.GOOS == "linux" && usesOpenRC(root)
 	fs := flag.NewFlagSet("agent", flag.ExitOnError)
 	master := fs.String("master", "", "主控地址，如 http://1.2.3.4:12889")
 	token := fs.String("token", os.Getenv("MMP_AGENT_TOKEN"), "服务器 token（也可用 MMP_AGENT_TOKEN）")
 	watch := fs.Bool("monitor-only", false, "仅上报系统指标，不执行配置、证书或流量操作")
-	xrayCfg := fs.String("xray-config", "/usr/local/etc/xray/config.json", "xray 配置文件路径")
-	xraySvc := fs.String("xray-service", "xray", "xray systemd 服务名")
-	sbCfg := fs.String("singbox-config", "/usr/local/etc/sing-box/config.json", "sing-box 配置文件路径")
-	sbSvc := fs.String("singbox-service", "sing-box", "sing-box systemd 服务名")
+	xrayCfg := fs.String("xray-config", defaultCoreConfig(root, "xray", openRC), "xray 配置文件路径")
+	xraySvc := fs.String("xray-service", "xray", "xray 服务名")
+	sbCfg := fs.String("singbox-config", defaultCoreConfig(root, "sing-box", openRC), "sing-box 配置文件路径")
+	sbSvc := fs.String("singbox-service", "sing-box", "sing-box 服务名")
 	_ = fs.Parse(args)
 	if *master == "" || *token == "" {
 		log.Fatal("agent 需要 --master 和 --token")
 	}
 
-	var ops agentRuntime
+	ops := agentRuntime{services: agentServices{openRC: openRC, run: runCoreCommand}}
 	if !*watch {
 		ops.start()
 		_ = wgTraffic()
@@ -384,7 +387,7 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 		_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		return c.WriteJSON(msg)
 	}
-	manager := newVPSManager(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc)
+	manager := ops.services.newVPSManager(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc)
 	caps := ops.capabilities(wsURL, watch)
 	var terminal api.TerminalSlot
 	defer terminal.Stop()
@@ -395,8 +398,9 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 	if !watch {
 		hello["deployment_checks"] = true
 		hello["can_files"] = agentFilesEnabled(wsURL)
-		hello["components"] = manager != nil
-		hello["component_write"] = manager != nil && componentWritesAllowed(wsURL)
+		components := manager != nil && !ops.services.openRC
+		hello["components"] = components
+		hello["component_write"] = components && componentWritesAllowed(wsURL)
 		hello["last_task"] = ops.lastTask
 	}
 	if err := send(hello); err != nil {
@@ -425,7 +429,7 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 			}
 			if !watch && time.Now().After(nextStatus) {
 				nextStatus = time.Now().Add(time.Minute)
-				if send(map[string]any{"type": "status", "xray_running": isActive(svc)}) != nil {
+				if send(map[string]any{"type": "status", "xray_running": ops.services.isActive(svc)}) != nil {
 					_ = c.Close()
 					return
 				}
@@ -507,10 +511,14 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 			}
 			_ = send(map[string]any{"type": "diagnostics", "id": m.ID, "ok": true, "checks": diagnoseListeners(m.Ports)})
 		case "component":
+			if ops.services.openRC {
+				_ = send(map[string]any{"type": "result", "id": m.ID, "ok": false, "msg": "unsupported"})
+				continue
+			}
 			status, code := handleComponent(m.Component, wsURL, cfgPath, svc, sbCfgPath, sbSvc)
 			_ = send(map[string]any{"type": "result", "id": m.ID, "ok": code == "", "component": status, "msg": code})
 		case "deployment-check":
-			report := deploymentPreflight(m.Preflight)
+			report := ops.services.deploymentPreflight(m.Preflight, svc, sbSvc)
 			_ = send(map[string]any{"type": "result", "id": m.ID, "ok": report != nil, "preflight": report})
 		case "deployment-task":
 			result := ops.findTask(m.TaskID, m.Version)
@@ -523,11 +531,11 @@ func agentSession(wsURL, token, cfgPath, svc, sbCfgPath, sbSvc string, watch boo
 			if manager != nil {
 				manager.pending = nil
 			}
-			msg, err := applyConfig(cfgPath, svc, sbCfgPath, sbSvc, m.Files, m.Config, m.SingBox, m.WireGuard, m.Ext)
+			msg, err := ops.services.applyConfig(cfgPath, svc, sbCfgPath, sbSvc, m.Files, m.Config, m.SingBox, m.WireGuard, m.Ext)
 			ops.rememberTask(m.ID, m.Version, err == nil, msg)
 			_ = send(map[string]any{"type": "result", "id": m.ID, "version": m.Version, "ok": err == nil, "msg": msg})
 		case "status":
-			running := isActive(svc)
+			running := ops.services.isActive(svc)
 			_ = send(map[string]any{"type": "status", "id": m.ID, "ok": true, "xray_running": running})
 		case "acme-http":
 			dir, _ := os.MkdirTemp("", "mmacme-*")
@@ -738,7 +746,10 @@ func applyWireGuard(confs map[string]string) (string, error) {
 	return "wireguard 已启动: " + strings.Join(okNames, ","), nil
 }
 
-func applyConfig(path, svc, sbPath, sbSvc string, files []agentFile, raw json.RawMessage, sbc json.RawMessage, wgc map[string]string, extp []agentExt) (string, error) {
+func (s agentServices) applyConfig(path, svc, sbPath, sbSvc string, files []agentFile, raw json.RawMessage, sbc json.RawMessage, wgc map[string]string, extp []agentExt) (string, error) {
+	if s.openRC && len(extp) > 0 {
+		return "独立服务部署失败", errors.New("独立服务部署需要 systemd")
+	}
 	if len(wgc) > 0 {
 		if _, err := exec.LookPath("wg-quick"); err != nil {
 			return "未安装 wireguard-tools", err
@@ -753,7 +764,7 @@ func applyConfig(path, svc, sbPath, sbSvc string, files []agentFile, raw json.Ra
 	if len(configs) == 0 && (len(files) > 0 || (len(wgc) == 0 && len(extp) == 0)) {
 		return "配置 JSON 解析失败", errors.New("缺少配置")
 	}
-	if err := deployCores(configs, files, managedCertDir, runCoreCommand); err != nil {
+	if err := s.deployCores(configs, files, managedCertDir); err != nil {
 		return err.Error(), err
 	}
 	if msg, err := applyWireGuard(wgc); err != nil || strings.Contains(msg, "未安装 wireguard-tools") {
@@ -763,14 +774,6 @@ func applyConfig(path, svc, sbPath, sbSvc string, files []agentFile, raw json.Ra
 		return "独立服务部署失败", errors.New("独立服务部署失败")
 	}
 	return "配置已写入并重启相关服务", nil
-}
-
-func isActive(svc string) bool {
-	out, err := exec.Command("systemctl", "is-active", svc).Output()
-	if err != nil {
-		return false
-	}
-	return strings.TrimSpace(string(out)) == "active"
 }
 
 func tail(s string, n int) string {
